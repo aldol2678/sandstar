@@ -26,26 +26,37 @@ def patch(html, inline_voices=False):
  active.removeAttribute('src');
  active.load();
 }
-function ssNpcPlayVoice(id,lineNo,followup) {
+function ssNpcPlayVoice(id,lineNo) {
  const first = SS_NPC_VOICE_BASE+'/'+id+'-'+String(lineNo).padStart(2,'0')+'.mp3';
- ssNpcPlayQueue([first,...(followup ? ssNpcVoiceUrls(id,[followup]) : [])]);
+ ssNpcPlayQueue([first]);
 }
 """)
     replace("if($('ssNpcLine'))ssNpcStopVoice();", "if($('ssNpcSpeaker')||$('ssNpcLine'))ssNpcStopVoice();")
     replace("function setSoundEnabled(value){sfxState.enabled=!!value;", "function setSoundEnabled(value){if(!value)ssNpcStopVoice();sfxState.enabled=!!value;")
     replace("if(sfxState.master)sfxState.master.gain.value=sfxState.volume;saveSoundPref();","if(ssNpcAudio)ssNpcAudio.volume=sfxState.volume; if(sfxState.master)sfxState.master.gain.value=sfxState.volume;saveSoundPref();")
-    replace("ssNpcPlayVoice(id,line.voice);", "ssNpcPlayVoice(id,line.voice,firstRecall);firstRecall='';")
     replace("function newGame(seed=", source + "\nfunction newGame(seed=")
     replace("return {storyM1:ssM1Fresh(),livingP0:freshLivingP0()",
             "return {affinity:ssAffinityNormalize(),storyM1:ssM1Fresh(),livingP0:freshLivingP0()")
     replace("d.livingP0=normalizeLivingP0(d.livingP0);",
             "d.affinity=ssAffinityNormalize(d.affinity);d.livingP0=normalizeLivingP0(d.livingP0);")
-    start = html.index(" const storyBtn=npc.story?")
-    end = html.index(" $('ssNpcReplay').onclick=", start)
-    replace(html[start:end], " showModal(npc.name,ssNpcDialogBody(npc));ssNpcFrame(npc);\n")
-    replace("'다음 ▶' : '다른 이야기'", "'다음 대화' : '다른 이야기'")
+    start = html.index("function ssNpcTalk(id){")
+    end = html.index("window.__sandstarNpc=", start)
+    replace(html[start:end], """function ssNpcTalk(id){
+ const npc=ssNpcById(id);if(npc)ssNpcOpenEncounter(npc);
+}
+""")
+    start = html.index("function ssM1Talk(role){")
+    end = html.index("\n}",start) + 2
+    replace(html[start:end], """function ssM1Talk(role){
+ const npc=ssNpcById(role==='seon'?'seoon':role);
+ if(!npc)return false;
+ ssNpcOpenEncounter(npc,true);
+ return true;
+}""")
     replace("function showModal(title,html){", "function showModal(title,html){\n if($('ssNpcSpeaker'))ssNpcStopVoice();$('overlay').removeAttribute('aria-labelledby');")
-    replace(" $('ssNpcReplay').onclick=", " let firstRecall=ssAffinityPanel(npc);ssChapterConversation(npc);\n $('ssNpcReplay').onclick=")
+    anchor = '<button class="ss-hub-link" type="button" data-ss-hub="stats">'
+    replace(anchor, '<button class="ss-hub-link" type="button" data-ss-hub="residents"><span class="ss-hub-icon" aria-hidden="true">♡</span>주민 호감도</button>\n  ' + anchor)
+    replace("case 'cargo': ssCargoMenu();break;", "case 'residents': ssAffinityMenu();break;\n  case 'cargo': ssCargoMenu();break;")
 
     # Show heard testimony at the physical spring, on either side of the one-time repair.
     replace("생활·채굴은 계속할 수 있습니다.</p>');return true;}",
@@ -53,18 +64,6 @@ function ssNpcPlayVoice(id,lineNo,followup) {
     replace("지역을 오가도 소지품은 보존됩니다.</p>`);",
             "지역을 오가도 소지품은 보존됩니다.</p>`+ssChapterFieldNotes(game));")
     replace("미발견 · 마을 X55", "미발견 · 광산 X55")
-    replace("저쪽 X55에서 묘한 빛이 보여.", "광산 X55에서 묘한 빛이 보여.")
-    replace("${game.storyM1.crystalSeen?'별빛 결정이라…",
-            "${game.storyM1.springRepaired?'수문턱에 금을 그었어. 다음 물높이도 같이 재자.':game.storyM1.crystalSeen?'별빛 결정이라…")
-    replace("const choices = [3,4,5].filter(i => i !== previous);",
-            "const idleLines = id==='sola' && game.storyM1?.springRepaired ? [3,4] : [3,4,5];\n"
-            "  const choices = idleLines.filter(i => i !== previous);")
-    # The forest researcher and Harin's chapter option use the original chapter modal.
-    replace("자원과 장비는 공유합니다.</p>`);return true;",
-            "자원과 장비는 공유합니다.</p>`);ssNpcFrame(ssNpcById('harin'),true);ssChapterConversation(ssNpcById('harin'));return true;")
-    replace("판단하지 않았습니다.</p>`);return true;",
-            "판단하지 않았습니다.</p>`);ssNpcFrame(ssNpcById('seoon'),true);ssChapterConversation(ssNpcById('seoon'));return true;")
-
     # Limit the hook to livingAction. Cooking has a separate transaction with a similar shape.
     replace("if(!anywhereFood&&Math.abs(context.y-context.groundY)>5)",
             "const townDelivery=cmd.type==='npc.deliver' && context.townRecipient && "
@@ -95,27 +94,7 @@ function ssNpcPlayVoice(id,lineNo,followup) {
     if action.count("if (bond)") != 2 or "townRecipient,inv:" not in action or "if(!townRecipient&&!townOnly" not in action:
         raise ValueError("Incomplete living delivery transaction")
     replace(old_action, action)
-    css = """
-.ss-chapter-talk,.ss-chapter-field{margin:.45rem 0;text-align:left}
-.ss-chapter-talk summary,.ss-chapter-field summary{cursor:pointer;min-height:44px;box-sizing:border-box;padding:.7rem .2rem;font-weight:bold;color:#d8e7cf}
-.ss-chapter-options{display:flex;flex-wrap:wrap;gap:.4rem}
-.ss-chapter-options button{min-height:44px;white-space:normal}
-.ss-chapter-response p,.ss-chapter-field li,.ss-chapter-field p{line-height:1.45}
-.ss-affinity{margin:.45rem 0;text-align:left}
-.ss-affinity summary{cursor:pointer;min-height:44px;box-sizing:border-box;padding:.7rem .2rem;font-weight:bold;color:#ffe6ac}
-.ss-affinity summary small{font-weight:normal;text-decoration:underline}
-.ss-affinity ul{padding-inline-start:1.4rem}
-.ss-affinity-roster{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.25rem .6rem}
-.ss-affinity-result:empty{display:none}
-.ss-affinity-result:not(:empty){padding:.4rem .55rem;border-left:2px solid #b5a06d}
-.ss-affinity section{margin:.65rem 0;padding:.65rem .75rem;border:1px solid #776849;border-radius:8px}
-.ss-affinity h3{font:inherit;font-weight:700;margin:0 0 .35rem;color:#ffe6ac}
-.ss-affinity blockquote{margin:.45rem 0;padding-left:.65rem;border-left:2px solid #b5a06d}
-.ss-affinity .ss-affinity-choices{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}
-.ss-affinity .ss-affinity-choices button{flex:1 1 9rem;min-height:44px;white-space:normal}
-.ss-affinity p,.ss-affinity li,.ss-affinity-result{font-size:.9rem;line-height:1.45}
-"""
-    css += Path(__file__).with_name("dialog.css").read_text(encoding="utf-8")
+    css = Path(__file__).with_name("dialog.css").read_text(encoding="utf-8")
     replace("</head>", "<style>" + css + "</style>\n</head>")
     return html
 

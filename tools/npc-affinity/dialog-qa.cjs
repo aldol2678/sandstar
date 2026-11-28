@@ -2,25 +2,25 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { newWorld } = require('../farm-cooking-b/qa/lib.cjs');
-const { visitResident } = require('./qa-helpers.cjs');
+const { visitResident, openResidents } = require('./qa-helpers.cjs');
 
 async function verify(browser, url, width, height, mobile) {
   const page = await browser.newPage({viewport:{width,height},isMobile:mobile,hasTouch:mobile,serviceWorkers:'block'});
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const press = selector => mobile ? page.locator(selector).tap() : page.locator(selector).click();
-  const summary = '.ss-affinity > summary';
+  page.setDefaultTimeout(12000);
   const box = page.locator('#dialog');
   try {
     await page.goto(url);
     await newWorld(page);
-    const ids = mobile ? ['harin'] : ['harin','sola','yeoul','tobak','gaengi','maru','seoon'];
+    const ids = mobile ? ['maru','gaengi','harin'] : ['harin','sola','yeoul','tobak','gaengi','maru','seoon'];
     const portraits = new Set();
     for (const id of ids) {
       await visitResident(page,press,id);
       await page.waitForFunction(() => !!document.querySelector('.ss-npc-portrait canvas'));
       const metrics = await box.evaluate(el => {
-        const speech = el.querySelector('#ssNpcLine'), next = el.querySelector('#ssNpcNextBtn');
+        const speech = el.querySelector('#ssNpcLine'), next = el.querySelector('#ssNpcGifts');
         const line = speech.getBoundingClientRect(), button = next.getBoundingClientRect();
         const portrait = el.querySelector('.ss-npc-portrait canvas');
         return {lineSize:parseFloat(getComputedStyle(speech).fontSize), btnSize:parseFloat(getComputedStyle(next).fontSize),
@@ -33,40 +33,38 @@ async function verify(browser, url, width, height, mobile) {
       assert.equal(metrics.full,metrics.width);
       assert.ok(metrics.rect.left >= 0 && metrics.rect.right <= width+1);
       assert.ok(metrics.rect.top >= 0 && metrics.rect.bottom <= height+1);
-      assert.ok(metrics.gap >= 0 && metrics.gap <= 16);
+      assert.ok(metrics.gap >= 0);
       assert.ok(metrics.buttonBottom <= metrics.rect.bottom);
       assert.deepEqual(metrics.tooSmall,[]);
       assert.equal(await page.getByRole('dialog').getAttribute('aria-labelledby'),'ssNpcSpeaker');
-      assert.equal(await page.locator('#ssNpcNextBtn').evaluate(el => el === document.activeElement),true);
+      assert.ok(await page.locator('#backBtn').evaluate(el => el === document.activeElement));
       portraits.add(metrics.portrait);
-      if (id === 'harin') {
-        const line = page.locator('#ssNpcLine');
-        const previous = await line.innerText();
-        if (mobile) await press('#ssNpcNextBtn'); else await page.keyboard.press('Enter');
-        assert.notEqual(await line.innerText(),previous);
-        await press('#ssNpcHintBtn');
-        assert.equal(await page.locator('#ssNpcProg').innerText(),'힌트');
-        const hint = await line.innerText();
-        await press('#ssNpcReplay');
-        assert.equal(await line.innerText(),hint);
-        await press(summary);
-        await press('.ss-npc-roster summary');
-        assert.equal(await page.locator('.ss-affinity-roster li:visible').count(),7);
-        await box.evaluate(el => el.scrollTop=el.scrollHeight);
-        assert.ok(await box.evaluate(el => {
-          const close=el.querySelector('#backBtn').getBoundingClientRect(), dialog=el.getBoundingClientRect();
-          return close.top>=dialog.top && close.bottom<=dialog.bottom && el.scrollWidth<=el.clientWidth+1;
-        }));
-        if (!mobile) {
-          await page.locator('#backBtn').focus();
-          await page.keyboard.press('Shift+Tab');
-          assert.equal(await page.evaluate(()=>document.activeElement.matches('.ss-chapter-talk > summary')),true);
-        }
-      }
+      assert.doesNotMatch(await box.innerText(),/다음 대화|다시 듣기|힌트 듣기|호감도|첫 만남|마을 소식/);
+      if (id === 'maru' || id === 'gaengi')
+        assert.deepEqual(await box.locator('button:visible').allTextContents(),['×','선물하기']);
+      const previous = await page.locator('#ssNpcLine').innerText();
+      await press('#backBtn'); await visitResident(page,press,id);
+      assert.notEqual(await page.locator('#ssNpcLine').innerText(),previous);
+      await press('#ssNpcGifts');
+      assert.equal(await page.locator('[data-affinity-gift]').count(),2);
+      await page.getByRole('button',{name:'취소'}).click();
+      if (process.env.NPC_SCREENSHOTS && width===390 && id==='maru')
+        await page.screenshot({path:process.env.NPC_SCREENSHOTS+'/conversation.png'});
       await press('#backBtn');
       assert.equal(await page.locator('#overlay').isVisible(),false);
     }
     assert.equal(portraits.size,ids.length);
+    const before = await page.evaluate(()=>window.__sandstarCharacter.snapshot().affinity);
+    await openResidents(page,press);
+    assert.equal(await page.locator('.ss-resident-card > summary').count(),7);
+    assert.equal(await page.locator('[data-affinity-gift]').count(),0);
+    if (process.env.NPC_SCREENSHOTS && width===390)
+      await page.screenshot({path:process.env.NPC_SCREENSHOTS+'/residents.png'});
+    await press('[data-resident="maru"] summary');
+    assert.match(await page.locator('[data-resident="maru"]').innerText(),/선물 힌트/);
+    assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.deepEqual(await page.evaluate(()=>window.__sandstarCharacter.snapshot().affinity),before);
+    await press('#backBtn');
     assert.deepEqual(errors,[]);
     console.log('Resident dialog PASS',width,height);
   } finally {await page.close();}

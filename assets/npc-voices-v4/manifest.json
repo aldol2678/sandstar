@@ -782,6 +782,22 @@
       "generation_id": "8wVtYBIyAE0PWs5bHrlD",
       "seconds": 5.92,
       "sha256": "c76810895d3f18b8687ad38a68347438931f5159fcea3d51c8cbcf62ab923360"
+    },
+    {
+      "npc": "harin",
+      "key": "quest-guide",
+      "line": "광산에서 본 빛 말이야. 잔빛숲 동쪽 샘에 가면 같은 자국이 있을 거야.",
+      "generation_id": "5iHMOP5F091Lfa2QQnR9",
+      "seconds": 5.28,
+      "sha256": "8ad733f221faa59f45816e2306ae98d92475218ef4953807ef9babc9c735f42d"
+    },
+    {
+      "npc": "seoon",
+      "key": "quest-guide",
+      "line": "샘은 이 길 끝에 있어. 광산의 별광을 조사하고 원목 두 개와 돌 두 개를 가져와 줘.",
+      "generation_id": "xGQDVtNIKKqEDvUJsTWR",
+      "seconds": 6.48,
+      "sha256": "21a161e6ca4683ad4dc523b28bcc97180ff8fb89f37edc361b5133fee55be8ae"
     }
   ]
 }

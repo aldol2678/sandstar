@@ -132,137 +132,46 @@ function ssAffinityChoose(npc, choice) {
   return {message:'이야기를 저장하지 못했어요. 다시 골라 주세요.'};
 }
 
-function ssAffinityGiftSection(npc, resident, day) {
-  const profile = SS_AFFINITY_RESIDENTS[npc.id];
-  const given = ssAffinityWeek(day) <= resident.giftWeek;
-  const label = id => LIVING_ITEM_NAMES[id] || MATERIAL_NAMES[id];
-  const choices = Object.keys(profile.gifts).sort((a,b) => label(a).localeCompare(label(b),'ko'));
-  const buttons = choices.map(item => {
-    const count = ssAffinityGiftCount(game, item);
-    const stock = Object.hasOwn(LIVING_ITEM_NAMES, item) ? game.livingP0.bag : game.inv;
-    const reserved = Math.max(0, livingInt(stock[item]) - count);
-    return '<button class="ghost" type="button" data-affinity-gift="' + item + '"'
-      + (given || count < 1 || day < game.affinity.dayKey ? ' disabled' : '') + '>' + label(item)
-      + ' 1개 건네기 · 가능 ' + count + '개' + (reserved ? ' (보관 ' + reserved + '개)' : '') + '</button>';
-  }).join('');
-  const discoveries = resident.tastes.map(item => label(item) + (item === profile.favorite ? ' ♥ 특히 좋아함' : ' · 좋아함'));
-  let status = given ? '이번 주 선물 전달 완료' : '주민마다 주 1회 · 월요일 오전 5시 갱신';
-  if (!given && resident.points < 180) status += ' · 취향에 따라 +4 또는 +10점';
-  if (resident.points === 180) status += ' · 최고 단계에서는 취향만 기록해요.';
-  return '<section><h3>선물</h3><blockquote class="ss-affinity-hint">' + profile.hint + '</blockquote><p>' + status + '</p>'
-    + '<div class="ss-affinity-choices">' + buttons + '</div>'
-    + (discoveries.length ? '<p>알게 된 취향 · ' + discoveries.join(' / ') + '</p>' : '') + '</section>';
+function ssAffinityGreet(npc) {
+  const old = game.affinity;
+  if (old?.v !== 1) return {};
+  const resident = old.npc[npc.id];
+  const memory = !resident.recalled && SS_AFFINITY_RESIDENTS[npc.id].choices.find(c => c.id === resident.memory);
+  const gained = ssAffinityGain(old, npc.id, 'talk', ssAffinityDay());
+  if (!gained && !memory) return {};
+  const next = gained || old;
+  game.affinity = memory ? {...next, npc:{...next.npc, [npc.id]:{...next.npc[npc.id], recalled:true}}} : next;
+  if (saveGame(true)) return {recall:memory?.recall};
+  game.affinity = old;
+  return {error:'인사를 저장하지 못했어요. 다시 말을 걸어 주세요.'};
 }
 
-function ssAffinityMomentSection(profile, resident) {
-  const choice = profile.choices.find(c => c.id === resident.memory);
-  if (choice) return '<section><h3>' + profile.title + '</h3><p>내 선택 · ' + choice.label + '</p><blockquote class="ss-affinity-memory">'
-    + choice.reply + '</blockquote></section>';
-  if (resident.level < 2) return '<p>30점에서 함께할 이야기 · ' + profile.title + '</p>';
-  const buttons = profile.choices.map(c => '<button class="ghost" type="button" data-affinity-choice="'
-    + c.id + '">' + c.label + '</button>').join('');
-  return '<section><h3>' + profile.title + '</h3><p>' + profile.prompt + '</p><div class="ss-affinity-choices">'
-    + buttons + '</div></section>';
+function ssAffinityItemName(item) {
+  return LIVING_ITEM_NAMES[item] || MATERIAL_NAMES[item];
 }
 
-function ssAffinityPanel(npc, greet = true, notice = '', spoken = '') {
-  const old = game.affinity, id = npc.id;
-  if (old.v !== 1 || !Object.hasOwn(SS_AFFINITY_NOTES, id)) return;
-  const profile = SS_AFFINITY_RESIDENTS[id], day = ssAffinityDay();
-  let result = notice;
-  if (greet) {
-    const before = old.npc[id];
-    const memory = !before.recalled && profile.choices.find(c => c.id === before.memory);
-    const gained = ssAffinityGain(old, id, 'talk', day);
-    let candidate = gained;
-    if (memory) {
-      const state = gained || old;
-      candidate = { ...state, npc: { ...state.npc, [id]: { ...state.npc[id], recalled: true } } };
-    }
-    if (candidate) {
-      game.affinity = candidate;
-      if (saveGame(true)) {
-        const after = candidate.npc[id];
-        const messages = [];
-        if (memory) {
-          spoken = memory.recall;
-          messages.push(npc.name + ' “' + spoken + '”');
-        }
-        if (gained) messages.push('오늘 첫 대화 +' + (after.points - before.points));
-        if (after.level > before.level) messages.push('새 수첩 기록');
-        result = messages.join(' · ');
-      } else {
-        game.affinity = old;
-        result = '인사를 저장하지 못했어요. 다시 말을 걸어 주세요.';
-      }
-    }
-  }
-  const state = game.affinity, resident = state.npc[npc.id];
-  const next = SS_AFFINITY_THRESHOLDS[resident.level];
-  const progress = next ? resident.points + '/' + next : '180/180';
-  const notes = SS_AFFINITY_NOTES[npc.id].slice(0, resident.level - 1);
-  const records = notes.map(note => '<li>' + note + '</li>').join('');
-  const roster = SS_NPC_DATA.filter(n => state.npc[n.id]).map(n => {
-    const r = state.npc[n.id];
-    return '<li>' + n.name + ' · ' + SS_AFFINITY_LEVELS[r.level - 1] + ' (' + r.points + ')</li>';
+function ssAffinityMenu() {
+  const state = game.affinity;
+  if (state?.v !== 1) { showModal('주민 호감도','<p>이 저장본의 주민 기록을 읽을 수 없어요.</p>'); return; }
+  const cards = SS_NPC_DATA.map(npc => {
+    const r = state.npc[npc.id], profile = SS_AFFINITY_RESIDENTS[npc.id];
+    const next = SS_AFFINITY_THRESHOLDS[r.level] || 180;
+    const choice = profile.choices.find(c => c.id === r.memory);
+    const notes = SS_AFFINITY_NOTES[npc.id].slice(0,r.level - 1);
+    const tastes = r.tastes.map(item => ssAffinityItemName(item) + (item === profile.favorite ? ' · 특히 좋아함' : ' · 좋아함'));
+    return '<details class="ss-resident-card" data-resident="' + npc.id + '"><summary>'
+      + '<span class="ss-resident-mark" style="--coat:' + npc.coat + '" aria-hidden="true">' + npc.emoji + '</span>'
+      + '<span><strong>' + npc.name + '</strong><small>' + SS_AFFINITY_LEVELS[r.level - 1] + '</small></span>'
+      + '<span class="ss-resident-score">' + r.points + ' / ' + next + '</span></summary><div class="ss-resident-detail">'
+      + '<p>' + npc.role + ' · ' + (r.giftWeek === ssAffinityWeek(ssAffinityDay()) ? '이번 주 선물 전달함' : '이번 주 선물 가능') + '</p>'
+      + '<p>선물 힌트 · ' + profile.hint + '</p>' + (tastes.length ? '<p>' + tastes.join(' / ') + '</p>' : '')
+      + (notes.length ? '<ul>' + notes.map(note => '<li>' + note + '</li>').join('') + '</ul>' : '')
+      + (choice ? '<p>' + profile.title + ' · 내 선택 “' + choice.label + '”</p><p>“' + choice.reply + '”</p>'
+        : '<p>' + profile.title + ' · ' + (r.level >= 2 ? '만나서 이야기할 수 있어요.' : '호감도 30점에서 열려요.') + '</p>')
+      + '</div></details>';
   }).join('');
-  const orders = {harin: ['npc:carpenter', '원목 6개'], sola: ['npc:farmer', '밀 3개'], yeoul: ['npc:fisher', '물고기 2마리']};
-  const order = orders[npc.id];
-  const canDeliverHere = order && ssAffinityAtResident(npc.id);
-  let delivery = '';
-  if (canDeliverHere) {
-    const customer = order[0].slice(4);
-    const remaining = Math.ceil(game.livingP0.npcs[customer].readyAt - game.livingP0.clock);
-    delivery = '<button class="ghost" type="button" id="ssAffinityDeliver"' + (remaining > 0 ? ' disabled' : '') + '>'
-      + (remaining > 0 ? '다음 납품까지 ' + remaining + '초' : order[1] + ' 납품 · ' + LIVING_NPCS[customer].payout + '코인') + '</button>';
-  }
-  const wasOpen = document.querySelector('.ss-affinity')?.open;
-  document.querySelector('.ss-affinity')?.remove();
-  document.querySelector('.ss-affinity-result')?.remove();
-  $('ssNpcExtras').insertAdjacentHTML('afterbegin',
-    '<p class="ss-affinity-result" role="status" tabindex="-1"></p>'
-    + '<details class="ss-affinity"><summary><span class="ss-affinity-title"><strong>호감도 수첩' + (ssAffinityAtResident(id) ? ' · 선물' : '') + '</strong>'
-    + '<small>' + npc.name + ' · ' + SS_AFFINITY_LEVELS[resident.level - 1] + ' · ' + progress + '점'
-    + (resident.level >= 2 && !resident.memory ? ' · <em>새 이야기</em>' : '') + '</small></span></summary>'
-    + ssAffinityMomentSection(profile, resident)
-    + (ssAffinityAtResident(id) ? ssAffinityGiftSection(npc, resident, day) : '')
-    + delivery
-    + (records ? '<section><h3>함께한 기억</h3><ul>' + records + '</ul></section>' : '')
-    + '<details class="ss-npc-roster"><summary>마을 주민의 호감도</summary><ul class="ss-affinity-roster">' + roster + '</ul>'
-    + '<p>오늘 첫 대화 +6 · 납품 +2 (세 주민 합계 하루 10점) · 매일 오전 5시 갱신</p>'
-    + '<p>축제 티켓 ' + state.tickets + '장 · 관계 단계가 오르면 2장 (최대 30장)</p></details></details>');
-  const feedback = document.querySelector('.ss-affinity-result');
-  feedback.textContent = result;
-  if (spoken) {
-    ssNpcListenButton(feedback,id,[spoken]);
-    if (!greet) ssNpcSpeak(id,[spoken]);
-  }
-  if (wasOpen) document.querySelector('.ss-affinity').open = true;
-  const panel = document.querySelector('.ss-affinity');
-  const hint = panel.querySelector('.ss-affinity-hint'), memory = panel.querySelector('.ss-affinity-memory');
-  if (hint) ssNpcListenButton(hint,id,[profile.hint.slice(1,-1)],'취향 힌트 듣기');
-  if (memory) ssNpcListenButton(memory,id,[memory.textContent],'답변 다시 듣기');
-  panel.querySelectorAll('[data-affinity-gift]').forEach(button => {
-    button.onclick = () => {
-      const reply = ssAffinityGive(npc,button.dataset.affinityGift);
-      ssAffinityPanel(npc,false,reply.message,reply.line);
-      document.querySelector('.ss-affinity-result').focus();
-    };
-  });
-  panel.querySelectorAll('[data-affinity-choice]').forEach(button => {
-    button.onclick = () => {
-      const choice = profile.choices.find(c => c.id === button.dataset.affinityChoice);
-      const reply = ssAffinityChoose(npc,choice);
-      ssAffinityPanel(npc,false,reply.message,reply.line);
-      document.querySelector('.ss-affinity-result').focus();
-    };
-  });
-  if (canDeliverHere && $('ssAffinityDeliver')) {
-    $('ssAffinityDeliver').onclick = () => {
-      const response = livingAction('npc.deliver', order[0], undefined, npc.id);
-      ssAffinityPanel(npc, false, response.ok ? response.message : response.reason);
-      document.querySelector('.ss-affinity-result').focus();
-    };
-  }
-  return spoken;
+  showModal('주민 호감도','<div class="ss-resident-list">' + cards + '</div><p class="ss-resident-rules">축제 티켓 ' + state.tickets
+    + '장 · 첫 대화 +6 · 납품 +2 (하루 합계 10점) · 선물 +4 또는 +10<br>첫 대화는 매일, 선물은 월요일 오전 5시에 갱신돼요.</p>');
+  $('dialog').scrollTop = 0;
+  $('dialog').querySelector('summary').focus({preventScroll:true});
 }

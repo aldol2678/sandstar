@@ -31,12 +31,3 @@ function ssNpcVoiceUrls(id, lines) {
 function ssNpcSpeak(id, lines) {
   ssNpcPlayQueue(ssNpcVoiceUrls(id, lines));
 }
-function ssNpcListenButton(parent, id, lines, label = '다시 듣기') {
-  if (!ssNpcVoiceUrls(id,lines).length) return;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'ghost ss-npc-listen';
-  button.textContent = label;
-  button.onclick = () => ssNpcSpeak(id,lines);
-  parent.append(button);
-}

@@ -1,6 +1,6 @@
 // Run against a locally built game. Only positions, the old save and the storage failure are fixtures.
 const assert = require('node:assert/strict');
-const { visitResident, rejectNextSave } = require('./qa-helpers.cjs');
+const { visitResident, openResidents, rejectNextSave } = require('./qa-helpers.cjs');
 const { chromium } = require('playwright');
 const { newWorld, continueWorld } = require('../farm-cooking-b/qa/lib.cjs');
 
@@ -36,9 +36,11 @@ async function verify(browser, url, mobile) {
     assert.equal((await snapshot()).affinity.npc.harin.points, 0);
     await visit('harin');
     assert.equal((await snapshot()).affinity.npc.harin.points, 6);
-    await press('#ssNpcNextBtn'); await press('#ssNpcHintBtn');
-    await press('.ss-affinity > summary');
-    assert.equal(await page.locator('.ss-affinity-roster li').count(), 7);
+    assert.match(await page.locator('#ssNpcLine').innerText(), /광산 X55/);
+    await press('#backBtn');
+    await openResidents(page,press);
+    assert.equal(await page.locator('.ss-resident-card').count(),7);
+    await press('#backBtn'); await visit('harin');
     const fits = await page.locator('#dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1);
     assert.equal(fits, true);
     const before = await snapshot();
@@ -52,19 +54,18 @@ async function verify(browser, url, mobile) {
     let game = await snapshot();
     assert.equal(game.inv.wood, 0); assert.equal(game.coins, before.coins + 26);
     assert.equal(game.affinity.npc.harin.points, 8);
-    assert.ok(await page.locator('#ssAffinityDeliver').isDisabled());
+    assert.equal(await page.locator('#ssAffinityDeliver').count(),0);
     await press('#backBtn');
     for (const [id, target, amount] of [['sola','wheat',24],['yeoul','perch',25]]) {
       await visit(id);
       const riverTest = id === 'yeoul' && process.argv.includes('--river');
       if (riverTest) {
         const fishBefore = (await snapshot()).livingP0.bag.perch;
-        await press('#yeoulRecord [data-yrec="accept"]');
+        await press('[data-yrec="accept"]');
         const accepted = await snapshot();
         assert.equal(accepted.livingP0.bag.perch, fishBefore);
         assert.equal(accepted.affinity.npc.yeoul.points, 6);
       }
-      await press('.ss-affinity > summary');
       await press('#ssAffinityDeliver');
       const next = await snapshot();
       assert.equal(next.livingP0.bag[target], 0); assert.equal(next.coins, game.coins + amount);
@@ -72,7 +73,7 @@ async function verify(browser, url, mobile) {
       if (riverTest) {
         assert.equal(next.livingP0.river.record.quest, 1);
         assert.deepEqual(next.livingP0.river.rewards, []);
-        assert.match(await page.locator('#yeoulRecord').innerText(), /기록 0\/3/);
+        assert.equal(await page.locator('[data-yrec]').count(),0);
       }
       game = next;
       await press('#backBtn');
@@ -80,7 +81,7 @@ async function verify(browser, url, mobile) {
     for (const id of ['seoon','maru','tobak','gaengi']) {
       if (id === 'maru') {
         await failNextSave(); await visit(id);
-        assert.match(await page.locator('.ss-affinity-result').innerText(), /저장하지 못/);
+        assert.match(await page.locator('#ssNpcNotice').innerText(), /저장하지 못/);
         assert.equal((await snapshot()).affinity.npc[id].points, 0);
         await press('#backBtn');
       }
@@ -100,8 +101,7 @@ async function verify(browser, url, mobile) {
       sessionStorage.setItem('milestone-fixture','1');
     },{key,poised});
     await page.reload(); await continueWorld(page); await visit('sola');
-    await press('.ss-affinity > summary');
-    assert.match(await page.locator('.ss-affinity').innerText(), /밀 씨앗/);
+    assert.ok(await page.locator('#ssNpcMoment').isVisible());
     assert.equal((await snapshot()).affinity.tickets, 2);
     await press('#backBtn'); await visit('sola');
     assert.equal((await snapshot()).affinity.tickets, 2);
@@ -126,20 +126,17 @@ async function verify(browser, url, mobile) {
     const step = mobile ? 1 : 0;
     for (const [id,pair] of Object.entries(gifts)) {
       await visit(id);
-      await press('.ss-affinity > summary');
+      await press('#ssNpcGifts');
       const item = pair[step], gift = '[data-affinity-gift="' + item + '"]';
-      const options = page.locator('[data-affinity-choice]');
-      assert.equal(await options.count(),2);
-      const choice = await options.nth(step).getAttribute('data-affinity-choice');
       const number = world => ['iron','crystal','orecoal','copper'].includes(item)
         ? world.inv[item] : world.livingP0.bag[item];
       const before = await snapshot();
       if (id === 'harin') {
-        assert.match(await page.locator('[data-affinity-gift="iron"]').innerText(), /가능 1개.*보관 3개/);
+        assert.match(await page.locator('[data-affinity-gift="iron"]').getAttribute('aria-label'), /수량 1개/);
         await failNextSave(); await press(gift);
         assert.equal(number(await snapshot()), number(before));
         assert.deepEqual((await snapshot()).affinity,before.affinity);
-        assert.match(await page.locator('.ss-affinity-result').innerText(), /저장하지 못/);
+        assert.match(await page.locator('#ssNpcNotice').innerText(), /저장하지 못/);
       }
       if (id === 'yeoul' && process.argv.includes('--river'))
         assert.ok(await page.locator('[data-affinity-gift="carp"]').isDisabled());
@@ -150,8 +147,12 @@ async function verify(browser, url, mobile) {
       assert.equal(number(afterGift),number(before)-1);
       assert.equal(afterGift.coins,before.coins);
       assert.equal(afterGift.affinity.npc[id].tastes.join(','),item);
-      assert.ok(await page.locator(gift).isDisabled());
-      assert.match(await page.locator('.ss-affinity-result').innerText(), /호감도 \+/);
+      assert.equal(await page.locator('#ssNpcGifts').count(),0);
+      assert.match(await page.locator('#ssNpcLine').innerText(), /“.+”/);
+      await press('#ssNpcMoment');
+      const options = page.locator('[data-affinity-choice]');
+      assert.equal(await options.count(),2);
+      const choice = await options.nth(step).getAttribute('data-affinity-choice');
       const select = '[data-affinity-choice="' + choice + '"]';
       if (id === 'harin') {
         await failNextSave(); await press(select);
@@ -164,22 +165,24 @@ async function verify(browser, url, mobile) {
       assert.equal(selected.affinity.npc[id].memory,choice);
       assert.equal(selected.affinity.npc[id].recalled,false);
       assert.equal(selected.affinity.npc[id].points,afterGift.affinity.npc[id].points);
-      const immediate = await page.locator('.ss-affinity-result').innerText();
+      const immediate = await page.locator('#ssNpcLine').innerText();
       await press('#backBtn');
       if (id === 'harin') { await page.reload(); await continueWorld(page); }
       await visit(id);
-      const echo = await page.locator('.ss-affinity-result').innerText();
+      const echo = await page.locator('#ssNpcLine').innerText();
       assert.ok(echo.includes('“') && echo !== immediate);
       assert.equal((await snapshot()).affinity.npc[id].recalled,true);
-      await press('.ss-affinity > summary');
-      assert.match(await page.locator('.ss-affinity').innerText(), /내 선택/);
-      assert.ok(await page.locator(gift).isDisabled());
+      await press('#backBtn'); await openResidents(page,press);
+      const card = '.ss-resident-card[data-resident="' + id + '"]';
+      await press(card + ' summary');
+      assert.match(await page.locator(card).innerText(),/내 선택/);
+      assert.equal(await page.locator('#ssNpcGifts').count(),0);
       assert.equal((await snapshot()).affinity.tickets,selected.affinity.tickets);
       assert.ok(await page.locator('#dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       await press('#backBtn');
       if (id === 'harin') {
         await visit(id);
-        assert.ok(!(await page.locator('.ss-affinity-result').textContent()).includes(echo));
+        assert.ok(!(await page.locator('#ssNpcLine').textContent()).includes(echo));
         await press('#backBtn');
       }
     }

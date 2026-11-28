@@ -1,4 +1,4 @@
-// Exercise actual browser media playback, including a replay, a chained personal line and cancellation.
+// Exercise actual browser media playback, including automatic story speech, gift reactions and cancellation.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { newWorld, continueWorld } = require('../farm-cooking-b/qa/lib.cjs');
@@ -40,35 +40,23 @@ async function verify(browser,url,mobile,muted) {
     await visitResident(page,press,'sola');
     const played = (part,count=1) => page.waitForFunction(({part,count})=>
       window.testVoiceStarts.filter(u=>u.includes('/sola/'+part+'-')).length>=count,{part,count},{timeout:20000});
-    await press('.ss-chapter-talk > summary');
-    if(!muted) await played('arrival');
-    await press('[data-chapter-topic="springRepaired"]');
+    if(!muted) await played('springRepaired');
+    assert.match(await page.locator('#ssNpcLine').innerText(),/샘 가까운 흙/);
+    await press('#ssNpcGifts');
+    await press('[data-affinity-gift="carrot"]');
     if(!muted) {
-      await played('springRepaired');
-      await played('personal-nickname');
-      await press('.ss-chapter-response .ss-npc-listen');
-      await played('springRepaired',2);
-      await press('[data-chapter-topic="crystalSeen"]');
-      await played('crystalSeen');
+      await played('gift-carrot');
       assert.equal(await page.evaluate(()=>window.testVoicePlayers.filter(a=>!a.paused).length),1);
     }
-    await press('.ss-affinity > summary');
-    await press('.ss-affinity-hint .ss-npc-listen');
-    if(!muted) await played('hint');
-    await press('[data-affinity-gift="carrot"]');
-    if(!muted) await played('gift-carrot');
-    await press('.ss-affinity-result .ss-npc-listen');
-    if(!muted) await played('gift-carrot',2);
-    assert.equal(await page.locator('[data-affinity-gift="carrot"]').isDisabled(),true);
+    assert.match(await page.locator('#ssNpcLine').innerText(),/둥근 결/);
+    assert.equal(await page.locator('#ssNpcGifts').count(),0);
     await press('#backBtn');
     const state=await page.evaluate(()=>({playing:window.testVoicePlayers.filter(a=>!a.paused).length,
       newStarts:window.testVoiceStarts.filter(s=>s.includes('/npc-voices/v4/')).length}));
     assert.equal(state.playing,0);
     if(muted) assert.equal(state.newStarts,0);
     await visitResident(page,press,'harin');
-    await press('.ss-chapter-talk > summary');
-    await press('#ssNpcStoryBtn');
-    if(!muted) await page.waitForFunction(()=>window.testVoiceStarts.some(s=>s.includes('/harin/story-repaired-')));
+    if(!muted) await page.waitForFunction(()=>window.testVoiceStarts.some(s=>s.includes('/harin/springRepaired-')));
     await press('#backBtn');
     assert.deepEqual(errors,[]);
     console.log('NPC v4 media PASS',mobile?'390x844':'1280x800',muted?'muted':'sound on');

@@ -87,66 +87,6 @@ function ssChapterListen(npc, key) {
   return false;
 }
 
-function ssChapterConversation(npc, anchor = $('ssNpcExtras')) {
-  const topics = ssChapterTopics(game.storyM1), voice = SS_CHAPTER_ONE_VOICES[npc.id];
-  if (!voice || !anchor || game.affinity?.v !== 1) return;
-  const resident = game.affinity.npc[npc.id];
-  const options = topics.map(t => '<button type="button" class="ghost" data-chapter-topic="' + t.key + '">'
-    + t.label + (resident.chapterHeard.includes(t.key) ? ' · 다시 보기' : ' 묻기') + '</button>').join('');
-  const element = document.createElement('details');
-  element.className = 'ss-chapter-talk';
-  element.innerHTML = '<summary>제1장 · 마을 소식</summary><div class="ss-chapter-options">' + options
-    + '</div><div class="ss-chapter-response" role="status"><p></p></div>';
-  const response = element.querySelector('.ss-chapter-response');
-  response.firstChild.textContent = voice.arrival;
-  let currentLines = [voice.arrival];
-  ssNpcListenButton(response,npc.id,currentLines);
-  element.ontoggle = () => {
-    if (element.open && element.isConnected) ssNpcSpeak(npc.id,currentLines);
-  };
-  anchor.insertBefore(element,anchor.querySelector('.ss-npc-extra'));
-  const storyButton = $('ssNpcStoryBtn');
-  if (storyButton) element.querySelector('.ss-chapter-options').append(storyButton);
-  element.querySelectorAll('[data-chapter-topic]').forEach(button => {
-    button.onclick = () => {
-      const key = button.dataset.chapterTopic;
-      if (!ssChapterListen(npc,key)) {
-        ssNpcStopVoice();
-        currentLines = [];
-        response.textContent = '이야기를 기록하지 못했어요. 다시 물어 주세요.';
-        return;
-      }
-      const bond = game.affinity.npc[npc.id];
-      const topic = topics.find(t => t.key === key);
-      button.textContent = topic.label + ' · 다시 보기';
-      const spoken = [voice[key]];
-      if (key === 'springRepaired' && bond.level >= 3 && Object.hasOwn(voice.personal,bond.memory)) {
-        spoken.push(voice.personal[bond.memory]);
-      }
-      const riverRewards = game.livingP0?.river?.rewards;
-      if (npc.id === 'yeoul' && key === 'springRepaired' && Array.isArray(riverRewards)
-          && riverRewards.includes('river-record-marks-1')) {
-        spoken.push('전에 네 도감으로 짚은 물길, 그 표식부터 다시 보자.');
-      }
-      const match = ssChapterConnections(game).find(entry => entry.key === key && entry.people.includes(npc.id));
-      currentLines = spoken;
-      ssNpcSpeak(npc.id,spoken);
-      response.replaceChildren();
-      for (const line of spoken) {
-        const p = document.createElement('p');
-        p.textContent = '“' + line + '”';
-        response.append(p);
-      }
-      ssNpcListenButton(response,npc.id,spoken);
-      if (match) {
-        const p = document.createElement('p');
-        p.textContent = '함께 읽은 단서 · ' + match.title + ' — ' + match.note;
-        response.append(p);
-      }
-    };
-  });
-}
-
 function ssChapterFieldNotes(world) {
   if (world.affinity?.v !== 1) return '';
   const groups = ssChapterTopics(world.storyM1).map(topic => {

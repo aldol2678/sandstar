@@ -12,8 +12,13 @@ async function visitResident(page, press, id) {
     throw Error('No accessible interaction for ' + id);
   }, id);
   await press('#town25dAction');
-  await page.locator('.ss-affinity > summary').waitFor();
-  assert.match(await page.locator('.ss-affinity > summary').innerText(), new RegExp(name));
+  await page.locator('#ssNpcSpeaker').waitFor();
+  assert.match(await page.locator('#ssNpcSpeaker').innerText(), new RegExp(name));
+}
+async function openResidents(page, press) {
+  await press('[data-scene-menu]:visible');
+  await press('[data-ss-hub="residents"]');
+  await page.locator('.ss-resident-list').waitFor();
 }
 async function rejectNextSave(page) {
   await page.evaluate(() => {
@@ -28,4 +33,4 @@ async function rejectNextSave(page) {
   });
 }
 
-module.exports = { visitResident, rejectNextSave };
+module.exports = { visitResident, openResidents, rejectNextSave };

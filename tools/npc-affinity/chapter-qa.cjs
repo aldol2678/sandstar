@@ -18,7 +18,6 @@ async function verify(browser, url, mobile, fishing) {
     const snapshot = () => page.evaluate(() => window.__sandstarCharacter.snapshot());
     const visit = id => visitResident(page,press,id);
     const close = () => press('#backBtn');
-    const hear = key => press('[data-chapter-topic="' + key + '"]');
     async function reachTownGate(x, name, world) {
       assert.ok(await page.evaluate(x => window.__sandstarTown25D.move(x,11),x));
       assert.match(await page.locator('#town25dAction').textContent(), name);
@@ -51,7 +50,7 @@ async function verify(browser, url, mobile, fishing) {
     seed.affinity.npc.sola.memory = mobile ? 'nickname' : 'date';
     seed.affinity.npc.harin.points = 32;
     seed.affinity.npc.harin.memory = 'trace';
-    for (const resident of Object.values(seed.affinity.npc)) delete resident.chapterHeard;
+    for (const resident of Object.values(seed.affinity.npc)) { delete resident.chapterHeard; if (resident.memory) resident.recalled = true; }
     if (fishing) seed.livingP0.river.rewards = ['river-record-marks-1'];
     await page.addInitScript(({seed,key}) => {
       if (sessionStorage.getItem('chapter-fixture')) return;
@@ -61,8 +60,7 @@ async function verify(browser, url, mobile, fishing) {
     await page.reload();
     await continueWorld(page);
     await visit('harin');
-    await press('.ss-chapter-talk summary');
-    assert.equal(await page.locator('[data-chapter-topic]').count(),0);
+    assert.deepEqual((await snapshot()).affinity.npc.harin.chapterHeard,[]);
     await close();
     await reachTownGate(15,/잔빛숲/,'life_forest_01');
     await interactAt(120,'spring');
@@ -71,23 +69,21 @@ async function verify(browser, url, mobile, fishing) {
     assert.equal(await page.locator('.ss-chapter-field').count(),0);
     await close();
     await interactAt(113,'seon');
-    await press('.ss-chapter-talk summary');
-    assert.equal(await page.locator('[data-chapter-topic]').count(),1);
-    await rejectNextSave(page);
-    await hear('forestVisited');
-    assert.match(await page.locator('.ss-chapter-response').innerText(),/기록하지 못/);
+    assert.match(await page.locator('#ssNpcLine').innerText(),/원목 두 개와 돌 두 개/);
+    assert.equal(await page.locator('#ssNpcActions button').count(),0);
+    await close(); await rejectNextSave(page);
+    await interactAt(113,'seon');
+    assert.match(await page.locator('#ssNpcNotice').innerText(),/단서를 저장하지 못/);
     assert.deepEqual((await snapshot()).affinity.npc.seoon.chapterHeard,[]);
-    await hear('forestVisited');
+    await close(); await interactAt(113,'seon');
+    assert.match(await page.locator('#ssNpcLine').innerText(),/다시 재 볼게/);
     assert.deepEqual((await snapshot()).affinity.npc.seoon.chapterHeard,['forestVisited']);
     await close();
     await interactAt(22.5,'exit');
     await waitRegion('village_hub_01');
     for (const id of ['yeoul','sola']) {
       await visit(id);
-      await press('.ss-chapter-talk summary');
-      await hear('forestVisited');
-      const text = await page.locator('.ss-chapter-response').innerText();
-      assert.equal(text.includes('물이 지나간 자리'), id === 'sola');
+      assert.deepEqual((await snapshot()).affinity.npc[id].chapterHeard,['forestVisited']);
       await close();
     }
     await reachTownGate(-15,/광산/,'mine');
@@ -116,24 +112,18 @@ async function verify(browser, url, mobile, fishing) {
     await waitRegion('village_hub_01');
     for (const id of ['sola','yeoul','maru','tobak','gaengi','harin','seoon']) {
       await visit(id);
-      if (id === 'harin') {
-        await press('.ss-chapter-talk summary');
-        await press('#ssNpcStoryBtn');
-        assert.match(await page.locator('#dialog').innerText(),/다음 물높이/);
+      assert.ok((await snapshot()).affinity.npc[id].chapterHeard.includes('springRepaired'));
+      assert.equal(await page.locator('#ssNpcStoryBtn').count(),0);
+      const repairedLine = await page.locator('#ssNpcLine').innerText();
+      await close(); await visit(id);
+      assert.notEqual(await page.locator('#ssNpcLine').innerText(),repairedLine);
+      if ((await snapshot()).affinity.npc[id].chapterHeard.length < 3) {
+        await close(); await visit(id);
+        assert.ok((await snapshot()).affinity.npc[id].chapterHeard.includes('crystalSeen'));
       }
-      await press('.ss-chapter-talk summary');
-      assert.equal(await page.locator('[data-chapter-topic]').count(),3);
-      await hear('crystalSeen');
-      if (id === 'gaengi') assert.match(await page.locator('.ss-chapter-response').innerText(),/등불과 화덕 밖에서/);
-      await hear('forestVisited');
-      await hear('springRepaired');
-      const conversation = await page.locator('.ss-chapter-response').innerText();
-      if (id === 'sola') assert.match(conversation,mobile ? /낮잠밭/ : /네 글씨/);
-      if (id === 'harin') assert.ok(!conversation.includes('문틀'));
-      if (id === 'yeoul') assert.equal(conversation.includes('네 도감'),fishing);
-      if (id === 'seoon') assert.match(conversation,/수문턱의 금과 장치의 글/);
+      assert.equal((await snapshot()).affinity.npc[id].chapterHeard.length,3);
       const before = await snapshot();
-      await hear('springRepaired');
+      await close(); await visit(id);
       const after = await snapshot();
       assert.deepEqual(after.affinity,before.affinity);
       assert.deepEqual(after.inv,before.inv);

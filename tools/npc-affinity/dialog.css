@@ -22,45 +22,30 @@
   background:#203f41;color:#e8f2e7;font:400 25px/1 system-ui}
 #dialog .ss-npc-speech{padding:clamp(15px,3.6vw,24px);border-radius:12px;border:1px solid #d7c69e;
   background:var(--npc-paper);color:var(--npc-ink);box-shadow:0 3px 0 #0a2327}
-#dialog #ssNpcProg,#dialog .ss-npc-quest h3{font-size:14px;font-weight:700;line-height:1.45;color:#546456;margin:0 0 7px}
-#dialog #ssNpcLine,#dialog .ss-npc-quest>p:first-of-type{color:var(--npc-ink);font-size:clamp(20px,4vw,24px);
-  line-height:1.55;min-height:2lh;font-weight:650;margin:0 0 12px}
-#dialog .ss-npc-quest>p{color:#374c43;font-size:16px}
-#dialog .ss-npc-quest .note{font-size:14px;line-height:1.55;margin-bottom:0;color:#4c6055}
-.ss-npc-controls{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(2,minmax(0,1fr));gap:6px}
-#dialog .ss-npc-controls button{padding:7px 5px;white-space:normal;letter-spacing:0;border-radius:7px;background:#fffaf0;border:1px solid #acaa90;color:#364a3e}
-#dialog .ss-npc-controls .cta{background:#215448;border:1px solid #215448;color:white}
-#dialog .ss-npc-controls .cta::after{content:"";display:inline-block;margin-left:6px;width:5px;height:5px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);vertical-align:.12em}
-#ssNpcExtras{display:grid;gap:8px;margin-top:12px;min-width:0}
-#ssNpcExtras .ss-npc-extra:empty{display:none}
-#ssNpcExtras>details{margin:0;border:1px solid var(--npc-edge);border-radius:9px;background:#1c373b;min-width:0}
-#ssNpcExtras>details>summary{list-style:none;display:flex;align-items:center;gap:9px;min-height:48px;
-  padding:9px 12px;cursor:pointer;color:#f8f3df;font-weight:700}
-#ssNpcExtras>details>summary::-webkit-details-marker{display:none}
-#ssNpcExtras>details>summary::after{content:"";margin-left:auto;flex:none;width:7px;height:7px;border:solid #d0e2d6;border-width:0 1.75px 1.75px 0;transform:rotate(45deg)}
-#ssNpcExtras>details[open]>summary::after{transform:rotate(225deg)}
-#ssNpcExtras>details[open]>summary{border-bottom:1px solid var(--npc-edge)}
-#ssNpcExtras>details>:not(summary){margin:10px 12px}
-#ssNpcExtras .ss-affinity-title{display:flex;flex:1;flex-wrap:wrap;align-items:baseline;gap:3px 10px}
-#ssNpcExtras .ss-affinity-title small{color:#c7ddd3;font-size:13px;text-decoration:none;font-weight:500}
-#ssNpcExtras .ss-affinity-title em{font-weight:700;font-style:normal;color:#ffdd95}
-#ssNpcExtras .ss-affinity-result{font-size:14px;line-height:1.5;color:#e8dcb4;margin:0;border-left:2px solid #d8b66f}
-#ssNpcExtras .ss-affinity-result:focus{outline:2px solid #d8b66f;outline-offset:1px}
-#ssNpcExtras .ss-affinity section{border-color:#476765}
-#ssNpcExtras :is(p,li,blockquote){font-size:15px;line-height:1.55}
-#ssNpcExtras :is(p,li,blockquote,.ss-chapter-options button){color:#deebe3}
-#ssNpcExtras :is(button,summary){touch-action:manipulation}
-#ssNpcExtras button:disabled{opacity:1;color:#aebfba;background:#2f4246;border-color:#526561}
-@media(max-width:360px){
-  #dialog:has(> .ss-npc-head){padding:12px}.ss-npc-head{gap:9px}
-  #dialog .ss-npc-speech{padding:12px}.ss-npc-controls{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .ss-npc-controls .cta{grid-column:1/-1}
-}
+#dialog #ssNpcLine{color:var(--npc-ink);font-size:clamp(20px,4vw,24px);line-height:1.55;font-weight:650;margin:0}
+#ssNpcActions{display:flex;flex-wrap:wrap;gap:8px}
+#ssNpcActions:not(:empty){margin-top:14px}
+#dialog #ssNpcActions button{width:auto;max-width:100%;min-height:44px;padding:9px 15px;white-space:normal;
+  border:1px solid #698b80;background:#294b48;color:#f6f1dc;border-radius:9px}
+#dialog #ssNpcActions button:disabled{opacity:1;background:#243d3e;color:#a9bbb5;border-color:#48605e}
+#dialog #ssNpcNotice{font-size:14px;line-height:1.5;color:#ffe1a2;margin:8px 0 0}
+#dialog #ssNpcNotice:empty{display:none}
+#dialog:has(.ss-resident-list){box-sizing:border-box;width:min(100%,520px);padding:18px;max-height:min(88dvh,760px);
+  overflow-y:auto;background:#163237;border:1px solid #79948b;color:#faf1d9;word-break:keep-all;overflow-wrap:anywhere}
+#dialog:has(.ss-resident-list) h2{margin:0 0 12px;color:#fff4d9}
+.ss-resident-list{display:grid;gap:5px}
+.ss-resident-card{border:1px solid #506d69;border-radius:9px;background:#1c393c}
+.ss-resident-card summary{display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 12px;cursor:pointer}
+.ss-resident-card summary::-webkit-details-marker{display:none}
+.ss-resident-mark{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:#193335;border-bottom:2px solid var(--coat)}
+.ss-resident-card strong,.ss-resident-card small{display:block}
+.ss-resident-card small,.ss-resident-score{font-size:13px;color:#cee0d3;font-variant-numeric:tabular-nums}
+.ss-resident-score{margin-left:auto}
+.ss-resident-card summary::after{content:"";width:6px;height:6px;border:solid #c6d9cc;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.ss-resident-card[open] summary::after{transform:rotate(225deg)}
+.ss-resident-detail{padding:0 13px 7px;border-top:1px solid #456460}
+#dialog .ss-resident-detail :is(p,li),#dialog .ss-resident-rules{color:#d6e3d9;font-size:14px;line-height:1.5}
+.ss-resident-detail ul,.ss-chapter-field ul{padding-left:20px}
+.ss-chapter-field summary{min-height:44px;cursor:pointer;font-weight:700}
+@media(max-width:360px){#dialog:has(> .ss-npc-head){padding:12px}.ss-npc-head{gap:9px}#dialog .ss-npc-speech{padding:12px}}
 @media(max-height:520px){#dialog:has(> .ss-npc-head){max-height:calc(100dvh - 24px)}}
-
-#ssNpcExtras .ss-npc-roster{border-top:1px solid var(--npc-edge);padding-top:3px}
-#ssNpcExtras .ss-npc-roster summary{font-size:15px;padding-block:12px}
-#ssNpcExtras .ss-npc-roster li{margin-block:3px}
-
-#dialog .ss-npc-listen{display:block;margin-top:6px;min-height:44px;font-size:14px}
-#dialog .ss-affinity-result .ss-npc-listen{margin-bottom:4px}

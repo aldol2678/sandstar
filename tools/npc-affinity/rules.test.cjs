@@ -154,7 +154,8 @@ test('recorded v4 lines cover the resident scripts and both answers of every sce
   assert.equal(manifest.model_id,'eleven_v4');
   const extra = {
     yeoul:['전에 네 도감으로 짚은 물길, 그 표식부터 다시 보자.'],
-    harin:['수문턱에 금을 그었어. 다음 물높이도 같이 재자.','광산 X55에서 묘한 빛이 보여. 근처 땅을 조금 캐보고 살펴줄래?']
+    seoon:['샘은 이 길 끝에 있어. 광산의 별광을 조사하고 원목 두 개와 돌 두 개를 가져와 줘.'],
+    harin:['광산에서 본 빛 말이야. 잔빛숲 동쪽 샘에 가면 같은 자국이 있을 거야.','수문턱에 금을 그었어. 다음 물높이도 같이 재자.','광산 X55에서 묘한 빛이 보여. 근처 땅을 조금 캐보고 살펴줄래?']
   };
   for (const [id,profile] of Object.entries(rules.profiles)) {
     const voice=rules.voices[id];
