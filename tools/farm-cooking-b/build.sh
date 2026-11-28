@@ -57,6 +57,7 @@ if [ "$base" = v44 ]; then
   python3 "$root/tools/mining-onboarding/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
   python3 "$root/tools/mining-rope/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
   python3 "$root/tools/mining-tools/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
+  python3 "$root/tools/ruins-stairs/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
   voice_args=()
   if [ "$glb" = inline ]; then voice_args+=(--inline-voices); fi
   python3 -B "$root/tools/npc-affinity/patch.py" "$out/fcb-index.html" "$out/fcb-index.html" "${voice_args[@]}"
