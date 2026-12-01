@@ -143,12 +143,20 @@ function ssNpcOpenEncounter(npc, field = false) {
           render(true);
         },{id:'ssAffinityDeliver'});
         if (npc.id === 'yeoul' && typeof ssYeoulRecordAct === 'function' && !livingRiverMarked(game.livingP0)) {
-          const accept = game.livingP0.river.record.quest !== 1;
-          if (accept || livingFishRecordCount(game.livingP0) >= 3) {
-            const act = accept ? 'accept' : 'claim';
-            button(accept ? '물고기 기록 의뢰 받기' : '물고기 기록 보여 주기',() => {
-              ssYeoulRecordAct(act); render(true);
-            }).dataset.yrec = act;
+          const accept = game.livingP0.river.record.quest !== 1, count = livingFishRecordCount(game.livingP0);
+          // accepted but fewer than 3 species: progress button (official progress line) + a short dex check
+          const act = accept ? 'accept' : count >= 3 ? 'claim' : 'progress';
+          // affinity gains (+4/+12) show in the toast and the residents menu, not in the dialogue
+          const label = {accept:'물고기 기록 의뢰 받기', claim:'물고기 기록 보여 주기',
+            progress:'물고기 기록 ' + count + '/3 · 진행 이야기 듣기'}[act];
+          const el = button(label,() => { ssYeoulRecordAct(act); if (act !== 'progress') render(true); });
+          el.dataset.yrec = act;
+          if (act === 'progress') {
+            const dex = document.createElement('p');
+            dex.className = 'ss-yeoul-dex';
+            dex.textContent = Object.keys(LIVING_FISH).map(id => (game.livingP0.fishDex.includes(id) ? '✓ ' : '· ') + LIVING_FISH[id].name).join('  ');
+            dex.setAttribute('aria-label','물고기 기록 ' + count + '/3 · ' + dex.textContent);
+            host.append(dex);
           }
         }
         if (r.level >= 2 && !r.memory) button(profile.title,() => {

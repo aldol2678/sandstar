@@ -64,16 +64,19 @@ async function verify(browser, url, mobile) {
         await press('[data-yrec="accept"]');
         const accepted = await snapshot();
         assert.equal(accepted.livingP0.bag.perch, fishBefore);
-        assert.equal(accepted.affinity.npc.yeoul.points, 6);
+        // 2026-12-01 알돌 확정: 여울 의뢰 수락 +4 (1회, 납품 하루 상한과 별도)
+        assert.equal(accepted.affinity.npc.yeoul.points, 10);
+        assert.equal(accepted.affinity.deliveryPoints, game.affinity.deliveryPoints);
       }
       await press('#ssAffinityDeliver');
       const next = await snapshot();
       assert.equal(next.livingP0.bag[target], 0); assert.equal(next.coins, game.coins + amount);
-      assert.equal(next.affinity.npc[id].points, 8);
+      assert.equal(next.affinity.npc[id].points, riverTest ? 12 : 8);
       if (riverTest) {
         assert.equal(next.livingP0.river.record.quest, 1);
         assert.deepEqual(next.livingP0.river.rewards, []);
-        assert.equal(await page.locator('[data-yrec]').count(),0);
+        // accepted with fewer than 3 species: only the progress button remains
+        assert.deepEqual(await page.locator('[data-yrec]').evaluateAll(els => els.map(e => e.dataset.yrec)), ['progress']);
       }
       game = next;
       await press('#backBtn');
