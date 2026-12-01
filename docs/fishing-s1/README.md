@@ -313,3 +313,7 @@ QA 봇은 `__sandstarRiver.state()`를 읽기만 합니다. 플레이어가 화�
 ### main 통합 회귀 (2026-12-01, 병합 트리 · 로컬)
 
 record-flow PC·390 30/0 · followups 15/0 ×2 · river-flow 41/0 ×2 · fight-rules 27/0 · keep-flow 15/0 · flow-stages 15/0 ×2 · Gate 2 92 · 3 60 · 4 36 · 5 46 · 훅 없는 흐름 390 27/0 · npc-affinity rules 12/0 · qa `--river` PC·390 PASS · dialog-qa 4개 화면 PASS · chapter-qa `--river` PC·390 PASS · voice-qa PASS · mining-tools rules 3/0 · mining-rope·mining-tools·ruins-stairs QA 통과. 훅 없는 흐름 PC는 '농장 문까지 걷기'에서 실패(예전부터 기록된 키보드 걷기 봇 문제, 낚시 변경과 무관).
+
+### river-flow 검사 결정성 (2026-12-01, PR #21 CI)
+
+CI에서 C자리 강농어를 노리는 동안 비단잉어가 먼저 물어(조용한 흘리기 반응 강화 뒤) 도감 3/3 검사가 실패했습니다. 게임 규칙은 그대로 두고, 검사 봇이 노리지 않은 어종의 입질은 걸지 않고 흘려보낸 뒤(입질 시간 2.6초 뒤 놓침 → 찌는 물에 남음) 목표 어종을 계속 노리게 했습니다. `__sandstarRiver.state().bite`(입질한 그림자 id·어종, 읽기 전용)를 추가했고, 대기 한도는 45초 → 60초, 결과에 흘려보낸 어종(`letGo`)을 남깁니다. 로컬 river-flow PC·390 각 3회 41/0, C자리 무입력 시험에서 비단잉어 입질 → 2.7초 뒤 '놓쳤어요' → 찌 유지 확인.

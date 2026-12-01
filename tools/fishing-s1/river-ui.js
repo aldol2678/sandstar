@@ -480,6 +480,7 @@ window.__sandstarRiver=Object.freeze({
   W:ssRiver.W,H:ssRiver.H,surface:ssRiverSurface(),lure:ssRiver.lure?{x:ssRiver.lure.x,y:ssRiver.lure.y}:null,
   fish:ssRiver.fish.map(f=>({id:f.id,species:f.species,size:f.size,x:f.x,y:f.y,dir:f.dir,interest:f.interest,state:f.state})),
   fight:ssRiver.fight?{fish:ssRiver.fight.fish,progress:ssRiver.fight.progress,strain:ssRiver.fight.strain,stall:ssRiver.fight.stall,phase:RIVER_FIGHT[ssRiver.fight.fish].phases[ssRiver.fight.pi][0]}:null,
+  bite:ssRiver.bite?{id:ssRiver.bite.fish.id,species:ssRiver.bite.fish.species,t:ssRiver.bite.t}:null,
   result:ssRiver.result?{fish:ssRiver.result.fish,size:ssRiver.result.size,record:ssRiver.result.record}:null,
   saved:JSON.parse(JSON.stringify(game?.livingP0?.river||null))}),
  spots:RIVER_SPOTS

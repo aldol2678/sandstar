@@ -99,9 +99,16 @@ const travelDone = (page, world) => page.waitForFunction(w => window.__sandstarW
     await wait(250);
     s = await rs();
     if (s.phase !== 'lure') return { ok: false, why: 'cast did not land', phase: s.phase };
-    const t0 = Date.now(); let pattern = 0;
-    while (Date.now() - t0 < 45000) {
+    const t0 = Date.now(); let pattern = 0, letGo = [];
+    while (Date.now() - t0 < 60000) {
       s = await rs();
+      // another species can take the lure first (e.g. a carp drifting up during a perch pause): like a
+      // player aiming at one fish, leave that bite unhooked, let it swim off and keep working the target
+      if (s.phase === 'bite' && s.bite && s.bite.species !== species) {
+        letGo.push(s.bite.species);
+        while ((await rs()).phase === 'bite') await wait(200);
+        continue;
+      }
       if (s.phase === 'bite') break;
       if (s.phase === 'idle') { // lure came back: recast at the target again
         const tg = s.fish.find(f => f.id === target.id) || s.fish.find(f => f.species === species && f.state !== 'leave');
@@ -116,7 +123,7 @@ const travelDone = (page, world) => page.waitForFunction(w => window.__sandstarW
       } else await wait(400); // carp: quiet drift, no input
       pattern++;
     }
-    if (s.phase !== 'bite') return { ok: false, why: 'no bite in 45s', fish: s.fish };
+    if (s.phase !== 'bite') return { ok: false, why: 'no bite in 60s', letGo, fish: s.fish };
     const biteShot = opts.shots ? shot(`bite-${species}`) : null; await biteShot;
     await holdBtn(true); await holdBtn(false); // tap = hook
     await wait(150);
@@ -137,7 +144,7 @@ const travelDone = (page, world) => page.waitForFunction(w => window.__sandstarW
     if (held) await holdBtn(false);
     await wait(250);
     s = await rs();
-    return { ok: s.phase === 'result', result: s.result, phase: s.phase, card: s.card, saved: s.saved };
+    return { ok: s.phase === 'result', result: s.result, letGo, phase: s.phase, card: s.card, saved: s.saved };
   }
 
   // ===== new player → forest wood → town → fishing ground
@@ -182,7 +189,7 @@ const travelDone = (page, world) => page.waitForFunction(w => window.__sandstarW
   for (const [sp, species, route] of plan) {
     if (sp !== 'A') { await closeView(); o = await openSpot(sp, route); check(`walk to spot ${sp} and open`, o.ok && (await rs()).spot === sp, JSON.stringify(o).slice(0, 200)); if (sp === 'C') await shot('spot-C'); }
     let r = null;
-    for (let tries = 0; tries < 4 && !(r && r.ok); tries++) {
+    for (let tries = 0; tries < 4 && !(r && r.ok && r.result && r.result.fish === species); tries++) {
       if (r) { const cur = await rs(); if (cur.phase === 'lure') await press('#riverRetrieve'); if (cur.phase === 'result') await press('#riverCard button[data-river="again"]'); await wait(300); }
       r = await catchOne(species, { shots: true });
     }
