@@ -122,22 +122,46 @@ function ssYeoulRecordRender(){
  const dex=LIVING_FISH_ORDER.map(id=>`<span class="rec-fish ${w.fishDex.includes(id)?'on':''}">${w.fishDex.includes(id)?'✓':'·'} ${LIVING_FISH[id].name}</span>`).join('');
  let note,btn='';
  if(done){note='기록 완료 · 물살 관찰 표식이 도래 낚시터에 남아 있어요.';btn='<button type="button" class="ghost" data-yrec="done">완료 이야기 다시 듣기</button>';}
- else if(q!==1){note='선택 의뢰예요. 예전 도감도 인정하고, 물고기를 내지 않아요. 보상: 물살 관찰 표식.';btn='<button type="button" class="cta" data-yrec="accept">📜 의뢰 받기</button>';}
+ else if(q!==1){note='선택 의뢰예요. 예전 도감도 인정하고, 물고기를 내지 않아요. 보상: 물살 관찰 표식'+(game.affinity?.v===1?' · 여울 호감도 (수락 +4 · 완료 +12)':'')+'.';btn='<button type="button" class="cta" data-yrec="accept">📜 의뢰 받기</button>';}
  else if(n<3){note='도감에 강 어종 3종이 모이면 여울에게 보여 주세요. 물고기는 쓰지 않아요.';btn='<button type="button" class="ghost" data-yrec="progress">진행 이야기 듣기</button>';}
  else{note='3종이 모두 기록됐어요. 물고기는 쓰지 않아요.';btn='<button type="button" class="cta" data-yrec="claim">📖 기록 보여 주기</button>';}
  box.innerHTML=`<strong>📜 물고기 기록 <small>${done?'완료':q===1?`기록 ${n}/3`:'선택 의뢰'}</small></strong><div class="rec-dex">${dex}</div><p>${note}</p>${btn}`;
  box.querySelectorAll('[data-yrec]').forEach(b=>b.onclick=e=>{e.preventDefault();ssYeoulRecordAct(b.dataset.yrec);});
 }
+// 호감도 (2026-12-01 알돌 확정): 수락 +4 · 완료 +12, 1회성. Granted only on the accept (quest 0→1) and
+// claim (reward id added) transitions, in the same save as the quest state, so a reload or normalize
+// never grants again. Separate pool from the daily delivery cap (dayKey/deliveryPoints untouched).
+const YEOUL_RECORD_AFFINITY=Object.freeze({accept:4,claim:12});
+// The grant is also stamped on 여울's affinity record (recordGrants), so even a fishing save that
+// falls back to a fresh river state cannot pay the same step twice. ssAffinityNormalize keeps extra fields.
+function ssYeoulRecordAffinity(state,act){
+ if(state?.v!==1||!state.npc?.yeoul||typeof ssAffinityLevel!=='function')return null;
+ const r=state.npc.yeoul,grants=Array.isArray(r.recordGrants)?r.recordGrants.filter(g=>g==='accept'||g==='claim'):[];
+ if(grants.includes(act))return {state,gain:0};
+ const points=Math.min(180,r.points+YEOUL_RECORD_AFFINITY[act]),level=ssAffinityLevel(points);
+ return {state:{...state,npc:{...state.npc,yeoul:{...r,points,level,recordGrants:[...grants,act]}},tickets:Math.min(30,state.tickets+(level-r.level)*2)},gain:points-r.points};
+}
 function ssYeoulRecordAct(act){
- if(act==='progress'||act==='done'){ssYeoulRecordSay(act);return;}
- const r=livingVenueCommand(act==='accept'?'river.record.accept':'river.record.claim','self');
- if(!r.ok){flash(r.reason);try{playSound('ui_error');}catch(_){}ssYeoulRecordRender();return;}
- flash(r.message);
+ const notice=document.getElementById('ssNpcNotice');
+ const tell=(msg,bad)=>{flash(msg);if(notice)notice.textContent=bad?msg:'';if(bad){try{playSound('ui_error');}catch(_){}}};
+ if(act==='progress'||act==='done'){ssYeoulRecordSay(act);return {ok:true};}
+ if(act!=='accept'&&act!=='claim')return {ok:false};
+ const cmd={id:'yeoul-record-'+act+'-'+Date.now()+'-'+(++livingActionSeq),type:act==='accept'?'river.record.accept':'river.record.claim',target:'self'};
+ const r=applyLivingCommandPure(game.livingP0,cmd,{x:0,y:0,groundY:0,inv:game.inv,coins:game.coins,seed:game.seed});
+ if(!r.ok){tell(r.reason,true);ssYeoulRecordRender();return r;}
+ const old=[game.livingP0,game.inv,game.coins,game.affinity];
+ game.livingP0=r.state;game.inv=r.inv;game.coins=r.coins;
+ const bonus=ssYeoulRecordAffinity(game.affinity,act);
+ if(bonus)game.affinity=bonus.state;
+ if(!saveGame(true)){[game.livingP0,game.inv,game.coins,game.affinity]=old;tell('저장에 실패해 취소했어요. 저장 공간을 확인해 주세요',true);ssYeoulRecordRender();return {ok:false};}
+ updHud();
+ tell(r.message+(bonus?.gain?` · 여울 호감도 +${bonus.gain}`:''),false);
  if(act==='accept')ssYeoulRecordSay('accept');
  else{ssYeoulRecordSay('done');try{playSound('level_up');}catch(_){}}
  ssYeoulRecordRender();try{ssFishTownTip();}catch(_){}
+ return {ok:true,gain:bonus?.gain||0};
 }
 window.__sandstarFishRecord=Object.freeze({
- state:()=>{const w=game?.livingP0;return w?{quest:w.river.record.quest,seen:w.river.record.seen,rewards:[...w.river.rewards],count:livingFishRecordCount(w),marked:livingRiverMarked(w),dex:[...w.fishDex]}:null;},
+ state:()=>{const w=game?.livingP0;return w?{quest:w.river.record.quest,seen:w.river.record.seen,rewards:[...w.river.rewards],count:livingFishRecordCount(w),marked:livingRiverMarked(w),dex:[...w.fishDex],affinity:game.affinity?.v===1?{points:game.affinity.npc.yeoul.points,level:game.affinity.npc.yeoul.level,tickets:game.affinity.tickets,dayKey:game.affinity.dayKey,deliveryPoints:game.affinity.deliveryPoints,grants:[...(game.affinity.npc.yeoul.recordGrants||[])]}:null}:null;},
  lines:()=>JSON.parse(JSON.stringify(YEOUL_RECORD_LINES))
 });

@@ -172,7 +172,22 @@ v0.4 4절 '별샘과 돌아올 이유'를 따릅니다. 별샘 수리 여부(`st
 
 - **저장:** `livingP0.river.record = {quest: 0|1, seen}`, `livingP0.river.rewards = ['river-record-marks-1']`(받은 보상 ID만). 모르는 ID·중복은 버리고, 키가 없는 옛 저장은 의뢰 전으로 읽습니다.
 - **명령:** `river.record.accept`, `river.record.claim` (순수 엔진, `appliedIds`·저장 실패 시 되돌림). 3종 전 수령·두 번 수락·두 번 수령은 거절합니다.
-- 검사: `tools/fishing-s1/qa/record-flow.cjs` (PC·390 각 22/0).
+- 검사: `tools/fishing-s1/qa/record-flow.cjs` (호감도 포함 PC·390 각 30/0).
+
+### 여울 호감도 + main 통합 (2026-12-01)
+
+결정 출처: 알돌이 WhatsApp에서 의뢰 포함(12/1 13:20 "응 넣어줘")과 호감도 1번안(12/1 13:46)을 직접 선택했고, 여울이 #ai-collab 스레드에 전달했습니다.
+
+| 항목 | 내용 |
+|---|---|
+| 호감도 | 여울 **수락 +4 · 완료 +12**, 1회성. 수락(quest 0→1)과 보상 지급(`river-record-marks-1`) 순간에만, 의뢰 상태와 같은 저장으로 붙습니다. 저장 실패 시 의뢰·호감도를 함께 되돌립니다 |
+| 일일 상한과 분리 | 납품 하루 10점(`deliveryPoints`)·`dayKey`를 건드리지 않습니다. 그날 납품 상한을 채웠어도 +12가 그대로 들어갑니다. 단계가 오르면 기존 규칙대로 축제 티켓 +2/단계 |
+| 재지급 방지 | 여울 호감도 기록에 `recordGrants: ['accept','claim']`을 남깁니다(`ssAffinityNormalize`가 그대로 보존). 낚시 저장이 깨져 의뢰가 처음으로 돌아가도 같은 단계 호감도는 다시 주지 않습니다 |
+| main 통합 | `origin/main`(#20 주민 호감도·대화)을 이 브랜치에 병합. 빌드 순서: … → npc-affinity → **fishing-s1(마지막)**. 옛 NPC 모달 앵커 1개는 옛 모달이 있을 때만 적용하고, 주민 대화창(`ssNpcOpenEncounter`)이 있으면 건너뜁니다. 둘 다 없으면 빌드 실패 |
+| 대화창 | main `dialog.js`의 여울 칸: 의뢰 받기 → **진행 n/3 · 진행 이야기 듣기 + 3종 체크 줄**(모아가 후속으로 배정) → 기록 보여 주기. 대사·음성은 공식 여울 7~9번 줄. 대화창에는 호감도 숫자를 넣지 않는 main 규칙(dialog-qa)을 지켜, +4/+12는 알림(토스트)과 '주민 호감도' 메뉴에서만 보입니다 |
+| main 검사 갱신 | `tools/npc-affinity/qa.cjs --river`의 여울 기대값을 확정 규칙으로 고침: 수락 후 6 → 10, 납품 후 8 → 12, 수락 뒤 남는 버튼 없음 → `progress` 하나 |
+
+음성: 의뢰 대사는 main에서도 원래 대사처럼 `ssNpcPlayVoice('yeoul', 7~9)`(기존 음성 주소)로 재생합니다. 이 작업 환경에서는 음성 호스트가 프록시로 막혀 실제 재생은 확인하지 못했습니다.
 
 ## QA 1차 후속 (2026-11-28, 모아 배정 3건 + 이온 도감 지적)
 
@@ -294,3 +309,7 @@ v0.4 4절 '별샘과 돌아올 이유'를 따릅니다. 별샘 수리 여부(`st
 QA 봇은 `__sandstarRiver.state()`를 읽기만 합니다. 플레이어가 화면을 보듯 그림자 위치와 단계를 읽고, 입력은 캔버스 탭과 버튼 누르기/떼기로만 넣습니다. 긴 이동에는 기존 `__sandstarHUDM15.setTestPosition` 훅을 쓰고, PC에서 강변 마지막 구간은 방향키로 걸어갑니다. CI의 무훅 job에 이 검사를 추가했습니다.
 
 **미검증:** 실물 Android·iOS 터치와 멀티터치, 30분 플레이, v0.4 7절 합격선(초보 5명 첫 포획 2분, 어종별 행동 설명, 자유 10분 목표 선택), 활동별 시간당 수익 비교, 320px 폭, 가로 모드 실기기. 입질 창 2.6초를 포함한 모든 수치는 실기기 측정 전 값입니다.
+
+### main 통합 회귀 (2026-12-01, 병합 트리 · 로컬)
+
+record-flow PC·390 30/0 · followups 15/0 ×2 · river-flow 41/0 ×2 · fight-rules 27/0 · keep-flow 15/0 · flow-stages 15/0 ×2 · Gate 2 92 · 3 60 · 4 36 · 5 46 · 훅 없는 흐름 390 27/0 · npc-affinity rules 12/0 · qa `--river` PC·390 PASS · dialog-qa 4개 화면 PASS · chapter-qa `--river` PC·390 PASS · voice-qa PASS · mining-tools rules 3/0 · mining-rope·mining-tools·ruins-stairs QA 통과. 훅 없는 흐름 PC는 '농장 문까지 걷기'에서 실패(예전부터 기록된 키보드 걷기 봇 문제, 낚시 변경과 무관).

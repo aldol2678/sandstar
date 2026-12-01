@@ -24,7 +24,9 @@ const LINES = { accept: '강에서 물고기 3종만 기록해 줄래?', progres
   const living = () => page.evaluate(() => window.__SANDSTAR_LIVING_P11__.getState());
   const coins = () => page.evaluate(() => window.__sandstarTitleP0.state().worldCoins);
   const tip = () => page.evaluate(() => { const e = document.getElementById('t25FishTip'); return { hidden: e.hidden, text: e.textContent.trim() }; });
-  const box = () => page.evaluate(() => { const b = document.getElementById('yeoulRecord'); return b ? { text: b.innerText.replace(/\s+/g, ' '), btn: b.querySelector('[data-yrec]')?.dataset.yrec || '', line: document.getElementById('ssNpcLine')?.textContent || '', prog: document.getElementById('ssNpcProg')?.textContent || '' } : null; });
+  // main #20 resident encounter dialog: 여울's record buttons live in #ssNpcActions ([data-yrec])
+  const box = () => page.evaluate(() => { const a = document.getElementById('ssNpcActions'); if (!a) return null; const y = a.querySelector('[data-yrec]'); return { btn: y?.dataset.yrec || '', label: y?.textContent || '', dex: a.querySelector('.ss-yeoul-dex')?.textContent || '', line: document.getElementById('ssNpcLine')?.textContent || '', notice: document.getElementById('ssNpcNotice')?.textContent || '' }; });
+  const aff = async () => (await rec()).affinity;
   async function edit(fn, arg) {
     await page.reload({ waitUntil: 'load' }); await page.waitForFunction(() => !!window.__sandstarTitleP0, null, { timeout: 60000 });
     await page.evaluate(([src, arg]) => { const k = window.__SANDSTAR_LIVING_P11__.getSaveKey(), g = JSON.parse(localStorage.getItem(k)); (0, eval)(src)(g, arg); localStorage.setItem(k, JSON.stringify(g)); }, [fn.toString(), arg]);
@@ -42,19 +44,25 @@ const LINES = { accept: '강에서 물고기 3종만 기록해 줄래?', progres
 
   await newWorld(page, '646464'); await wait(1200);
 
-  // ===== new save: offer → accept
+  // ===== new save: offer → accept (+4)
   await edit(g => { g.livingP0.rod = true; g.livingP0.fishDex = []; g.livingP0.stats.fished = 1; });
   const label = await talkYeoul();
-  let b = await box();
-  check('여울 near the fishing gate offers the optional record request', /여울/.test(label) && b && b.btn === 'accept' && /선택 의뢰/.test(b.text) && /물고기를 내지 않아요/.test(b.text) && /물살 관찰 표식/.test(b.text), JSON.stringify({ label, b }));
+  let b = await box(), a0 = await aff();
+  check('여울 near the fishing gate offers the optional record request (no affinity number in the dialogue)', /여울/.test(label) && b && b.btn === 'accept' && /의뢰 받기/.test(b.label) && !/호감도/.test(b.label), JSON.stringify({ label, b }));
   await shot('record-offer');
-  await press('#yeoulRecord [data-yrec="accept"]'); await wait(500);
-  b = await box(); let r = await rec();
-  check('accept: quest saved, official accept line shown', r.quest === 1 && r.rewards.length === 0 && b.line === `“${LINES.accept}”` && /퀘스트 수락/.test(b.prog) && b.btn === 'progress' && /기록 0\/3/.test(b.text), JSON.stringify({ r, b }));
-  await press('#yeoulRecord [data-yrec="progress"]'); await wait(300);
+  await press('#ssNpcActions [data-yrec="accept"]'); await wait(600);
+  b = await box(); let r = await rec(); let a1 = r.affinity;
+  const toastA = await page.textContent('#toast');
+  check('the toast tells the +4 (numbers stay out of the dialogue)', /여울 호감도 \+4/.test(toastA), toastA);
+  check('accept: quest saved, official accept line shown', r.quest === 1 && r.rewards.length === 0 && b.line === `“${LINES.accept}”`, JSON.stringify({ r: { quest: r.quest, rewards: r.rewards }, b }));
+  check('accept gives 여울 affinity +4 once, outside the daily delivery pool', a1.points - a0.points === 4 && a1.deliveryPoints === a0.deliveryPoints && a1.dayKey === a0.dayKey, JSON.stringify({ a0, a1 }));
+  check('accepted with 0/3: progress button and dex check line', b.btn === 'progress' && /0\/3/.test(b.label) && /진행 이야기/.test(b.label) && /은빛 피라미/.test(b.dex) && !/✓/.test(b.dex), JSON.stringify(b));
+  await press('#ssNpcActions [data-yrec="progress"]'); await wait(300);
   b = await box();
-  check('progress talk uses the official progress line', b.line === `“${LINES.progress}”`, b.line);
+  check('progress talk uses the official progress line, no affinity', b.line === `“${LINES.progress}”` && (await aff()).points === a1.points, b.line);
   await shot('record-progress');
+  const lay = await page.evaluate(() => { const els = [...document.querySelectorAll('#ssNpcActions [data-yrec], #ssNpcActions .ss-yeoul-dex')].map(e => e.getBoundingClientRect()); return els.length ? { bh: els[0].height, l: Math.min(...els.map(r => r.left)), r: Math.max(...els.map(r => r.right)), vw: innerWidth } : null; });
+  check('record button ≥ 44px and the dex line fit the screen', lay && lay.bh >= 44 && lay.l >= 0 && lay.r <= lay.vw + .5, JSON.stringify(lay));
   await close();
   let t = await tip();
   check('town HUD tip shows record progress 0/3', !t.hidden && /물고기 기록 0\/3/.test(t.text), JSON.stringify(t));
@@ -63,6 +71,9 @@ const LINES = { accept: '강에서 물고기 3종만 기록해 줄래?', progres
   check('engine refuses the reward before 3 species', e.ok === false && /0\/3/.test(e.reason), e.reason);
   e = await engine(st, { id: 'qa-accept-again', type: 'river.record.accept', target: 'self' });
   check('engine refuses accepting twice', e.ok === false, e.reason);
+  const again = await page.evaluate(() => ssYeoulRecordAct ? 'global' : 'none').catch(() => 'scoped');
+  const a2 = await aff();
+  check('no second +4 (affinity unchanged after the dialog closed)', a2.points === a1.points, JSON.stringify({ a1: a1.points, a2: a2.points, again }));
   // the third species caught later completes the record (engine: hook + catch)
   const st2 = JSON.parse(JSON.stringify(st)); st2.fishDex = ['river_fish', 'perch'];
   const h = await page.evaluate(([s]) => window.__SANDSTAR_LIVING_P11__.applyPure(s, { id: 'qa-h', type: 'river.hook', target: 'pond', item: 'carp', size: 300, spot: 'B', attempt: 'qarec1' }, { x: 64, y: 76, groundY: 76, inv: {}, coins: 0 }), [st2]);
@@ -70,17 +81,23 @@ const LINES = { accept: '강에서 물고기 3종만 기록해 줄래?', progres
   const cl = c.ok ? await engine(c.state, { id: 'qa-claim-ok', type: 'river.record.claim', target: 'self' }) : c;
   check('catching the 3rd species makes the claim valid', c.ok && cl.ok && cl.state.river.rewards.includes('river-record-marks-1'), JSON.stringify({ h: h.reason, c: c.reason, cl: cl.reason || cl.message }));
 
-  // ===== old dex (3 species, no sizes, empty bag): claim without using fish
-  await edit(g => { g.livingP0.fishDex = ['river_fish', 'perch', 'carp']; g.livingP0.river.best = { river_fish: 0, perch: 0, carp: 0 }; g.livingP0.bag.river_fish = 2; g.livingP0.bag.perch = 0; g.livingP0.bag.carp = 0; });
+  // ===== old dex (3 species, no sizes, empty bag) + today's delivery pool already full: claim (+12)
+  await edit(g => {
+    g.livingP0.fishDex = ['river_fish', 'perch', 'carp']; g.livingP0.river.best = { river_fish: 0, perch: 0, carp: 0 }; g.livingP0.bag.river_fish = 2; g.livingP0.bag.perch = 0; g.livingP0.bag.carp = 0;
+    const day = new Date(Date.now() + 4 * 3600000).toISOString().slice(0, 10); g.affinity.dayKey = day; g.affinity.deliveryPoints = 10;
+  });
   t = await tip();
   check('3/3 recorded: tip asks to show the record to 여울', !t.hidden && /3\/3/.test(t.text) && /여울에게/.test(t.text), JSON.stringify(t));
   const c0 = await coins(), bag0 = (await living()).bag;
   await talkYeoul();
-  b = await box();
-  check('old dex counts: 3/3 and the claim button is offered', b.btn === 'claim' && /기록 3\/3/.test(b.text) && (b.text.match(/✓/g) || []).length === 3, JSON.stringify(b));
-  await press('#yeoulRecord [data-yrec="claim"]'); await wait(600);
-  b = await box(); r = await rec(); const c1 = await coins(), bag1 = (await living()).bag;
-  check('claim: official done line, reward id saved once', b.line === `“${LINES.done}”` && /퀘스트 완료/.test(b.prog) && r.marked && r.rewards.length === 1 && b.btn === 'done' && /기록 완료/.test(b.text), JSON.stringify({ r, b }));
+  b = await box(); const a3 = await aff();
+  check('old dex counts: the claim button is offered', b.btn === 'claim' && /보여 주기/.test(b.label) && !/호감도/.test(b.label), JSON.stringify(b));
+  await press('#ssNpcActions [data-yrec="claim"]'); await wait(700);
+  const toastC = await page.textContent('#toast');
+  check('the toast tells the +12', /여울 호감도 \+12/.test(toastC), toastC);
+  b = await box(); r = await rec(); const c1 = await coins(), bag1 = (await living()).bag, a4 = r.affinity;
+  check('claim: official done line, reward id saved once, record buttons gone', b.line === `“${LINES.done}”` && r.marked && r.rewards.length === 1 && b.btn === '', JSON.stringify({ rewards: r.rewards, b }));
+  check('claim gives +12 even with today\'s delivery pool full (separate pool)', a4.points - a3.points === 12 && a4.deliveryPoints === 10 && a4.dayKey === a3.dayKey, JSON.stringify({ a3, a4 }));
   check('no fish used and no coins given', c1 === c0 && bag1.river_fish === bag0.river_fish && bag1.perch === bag0.perch && bag1.carp === bag0.carp, JSON.stringify({ c0, c1, bag0: [bag0.river_fish, bag0.perch, bag0.carp], bag1: [bag1.river_fish, bag1.perch, bag1.carp] }));
   await shot('record-done');
   await close();
@@ -89,12 +106,16 @@ const LINES = { accept: '강에서 물고기 3종만 기록해 줄래?', progres
   check('engine refuses a second reward', e.ok === false && /이미 받은/.test(e.reason), e.reason);
   t = await tip();
   check('tip leaves once the reward is taken', t.hidden, JSON.stringify(t));
+  await talkYeoul();
+  b = await box(); const a5 = await aff();
+  check('talking again offers no record button and adds nothing (same day)', b.btn === '' && a5.points === a4.points, JSON.stringify({ b, a4: a4.points, a5: a5.points }));
+  await close();
 
   // ===== persistence + marks in the fishing ground
   await page.reload({ waitUntil: 'load' }); await page.waitForFunction(() => !!window.__sandstarTitleP0, null, { timeout: 60000 });
   await continueWorld(page); await wait(1500);
   r = await rec();
-  check('quest and reward persist after reload', r.quest === 1 && r.marked && r.seen === false, JSON.stringify(r));
+  check('quest, reward and affinity persist after reload (no re-grant on load)', r.quest === 1 && r.marked && r.seen === false && r.affinity.points === a5.points, JSON.stringify({ quest: r.quest, rewards: r.rewards, seen: r.seen, aff: r.affinity }));
   await page.evaluate(() => window.__sandstarTown25D.move(18, -0.5)); await wait(250);
   await press('#town25dAction'); await travelDone(page, 'fishing_01'); await wait(4800);
   let w = await page.evaluate(() => window.__sandstarFishingWorld.state());
@@ -117,20 +138,26 @@ const LINES = { accept: '강에서 물고기 3종만 기록해 줄래?', progres
   await wait(1500);
   r = await rec(); w = await page.evaluate(() => window.__sandstarFishingWorld.state());
   check('save without record keys → quest 0, no reward, no marks drawn', r.quest === 0 && !r.marked && r.rewards.length === 0 && w.active && w.drawnMarks !== true, JSON.stringify({ r, drawn: w.drawnMarks }));
+  // a fishing save that lost its quest keys cannot earn the affinity again (grants are stamped on 여울's record)
+  {
+    const before = (await rec()).affinity;
+    await page.evaluate(() => window.__sandstarFishingWorld.testMove(2.8, 11)); await wait(300);
+    if (mobile) await page.tap('#fishWorldAction'); else await page.keyboard.press('e');
+    await travelDone(page, 'village_hub_01'); await wait(600);
+    await talkYeoul();
+    let bb = await box();
+    const offered = bb.btn;
+    if (bb.btn === 'accept') { await press('#ssNpcActions [data-yrec="accept"]'); await wait(500); bb = await box(); }
+    if (bb.btn === 'claim') { await press('#ssNpcActions [data-yrec="claim"]'); await wait(600); }
+    const after = (await rec()).affinity;
+    check('re-running the record after a quest reset grants no affinity again', after.points === before.points && before.grants.includes('accept') && before.grants.includes('claim'), JSON.stringify({ offered, before, after }));
+    await close();
+  }
   // forged reward ids are dropped
   await edit(g => { g.livingP0.river.rewards = ['bogus', 'river-record-marks-1', 'river-record-marks-1']; g.livingP0.river.record = { quest: 7, seen: 'yes' }; });
   r = await rec();
   check('reward list keeps known ids once; bad quest/seen values normalize', r.rewards.length === 1 && r.quest === 0 && typeof r.seen === 'boolean', JSON.stringify(r)); // seen may already be true: the fishing-ground notice fires on load
 
-  // ===== layout of the record box (town dialog)
-  await page.evaluate(() => window.__sandstarFishingWorld.testMove(2.8, 11)); await wait(300);
-  if (mobile) await page.tap('#fishWorldAction'); else await page.keyboard.press('e');
-  await travelDone(page, 'village_hub_01'); await wait(600);
-  await talkYeoul();
-  const lay = await page.evaluate(() => { const b = document.querySelector('#yeoulRecord button')?.getBoundingClientRect(), s = document.getElementById('yeoulRecord')?.getBoundingClientRect(); return b && s ? { bh: b.height, l: s.left, r: s.right, vw: innerWidth } : null; });
-  check('record box fits the screen; button ≥ 44px', lay && lay.bh >= 44 && lay.l >= 0 && lay.r <= lay.vw + .5, JSON.stringify(lay));
-  await shot('record-layout');
-  await close();
 
   const real = problems.filter(p => !/vibrate|favicon|sandstar-npc-voices|ERR_|Failed to load resource/i.test(p));
   check('no page errors', real.length === 0, real.slice(0, 3).join(' | '));

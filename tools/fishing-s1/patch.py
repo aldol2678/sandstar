@@ -77,6 +77,7 @@ CSS = """<style id="river-s1-style">
 .yeoul-record .rec-dex{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.yeoul-record .rec-fish{padding:3px 8px;border-radius:999px;background:#0e2a30;font-size:12px;opacity:.7}
 .yeoul-record .rec-fish.on{opacity:1;background:#2c6b5f;color:#fff}.yeoul-record p{margin:4px 0 8px;font-size:12px;line-height:1.45}.yeoul-record button{width:100%;min-height:44px}
 .river-marks li{color:#bff3ea}
+#ssNpcActions .ss-yeoul-dex{flex-basis:100%;margin:2px 0 0;font-size:13px;font-weight:700;letter-spacing:.01em;opacity:.85}
 #app.fish-world-active #ssHubBackdrop{z-index:92}#app.fish-world-active #ssHub{z-index:93}#app.fish-world-active #overlay{z-index:94}
 #app.ss-portal-transition #fishWorldRoot{pointer-events:none!important}
 </style>
@@ -189,8 +190,13 @@ def patch(html):
 
     # --- QA 1차: wood listed in the bag's 생활 tab, optional fishing tip under the town objective
     replace("<small>${labels[selected.category]}</small><p>${selected.details}</p>", "<small>${selected.categoryLabel||labels[selected.category]}</small><p>${selected.details}</p>")
-    replace(" if(npc.story)$('ssNpcStoryBtn').onclick=()=>{ssNpcStopVoice();ssM1Talk(npc.story);};\n showLine();\n}",
-            " if(npc.story)$('ssNpcStoryBtn').onclick=()=>{ssNpcStopVoice();ssM1Talk(npc.story);};\n showLine();\n if(id==='yeoul')ssYeoulRecordRender();\n}")
+    # old NPC modal (v44 without npc-affinity): add the record box to 여울's dialog. With npc-affinity
+    # (main #20) the resident encounter dialog draws 여울's record buttons itself (dialog.js), so skip.
+    old_modal = " if(npc.story)$('ssNpcStoryBtn').onclick=()=>{ssNpcStopVoice();ssM1Talk(npc.story);};\n showLine();\n}"
+    if html.count(old_modal) == 1:
+        replace(old_modal, old_modal[:-1] + " if(id==='yeoul')ssYeoulRecordRender();\n}")
+    elif 'function ssNpcOpenEncounter(' not in html:
+        raise ValueError('neither the old NPC modal nor the resident encounter dialog was found')
     replace(" return items;\n}\nfunction ssInventoryViewModel(", " {const wd=ssBagWoodEntry();if(wd)items.push(wd);}\n return items;\n}\nfunction ssInventoryViewModel(")
     replace('<div id="t25Quest" class="t25-quest">✦ <span id="t25QuestText">마을 지도에서 광산 입구를 찾으세요.</span></div>',
             '<div id="t25Quest" class="t25-quest">✦ <span id="t25QuestText">마을 지도에서 광산 입구를 찾으세요.</span></div><div id="t25FishTip" class="t25-quest t25-fish-tip" hidden>🎣 <span></span></div>')

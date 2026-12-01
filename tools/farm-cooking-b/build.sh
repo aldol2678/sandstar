@@ -55,6 +55,13 @@ node "$root/tools/phase0-v38/extract-html.mjs" "$out/base-main.mjs" "$out/base-i
 python3 "$root/tools/farm-cooking-b/patch-farm-cooking.py" "$out" $qa
 if [ "$base" = v44 ]; then
   python3 "$root/tools/mining-onboarding/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
+  python3 "$root/tools/mining-rope/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
+  python3 "$root/tools/mining-tools/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
+  python3 "$root/tools/ruins-stairs/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
+  voice_args=()
+  if [ "$glb" = inline ]; then voice_args+=(--inline-voices); fi
+  python3 -B "$root/tools/npc-affinity/patch.py" "$out/fcb-index.html" "$out/fcb-index.html" "${voice_args[@]}"
+  # fishing last: it reads the resident dialogue/affinity that npc-affinity installs
   python3 "$root/tools/fishing-s1/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
 fi
 python3 "$root/tools/farm-cooking-b/rebuild-worker.py" "$out/base-main.mjs" "$out/fcb-index.html" "$out/fcb-main.mjs"
@@ -66,6 +73,9 @@ case "$glb" in
 esac
 if [ "$base" = v44 ]; then
   python3 "$root/tools/fishing-s1/stage-art.py" "$root/assets/fishing-a" "$out/assets"
+fi
+if [ "$base" = v44 ] && [ "$glb" = static ]; then
+  python3 "$root/tools/npc-affinity/voice_assets.py" "$out/assets"
 fi
 node --check "$out/fcb-main.mjs"
 # Inline JavaScript syntax check: every <script> block of the patched HTML.
