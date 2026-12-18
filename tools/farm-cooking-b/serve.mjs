@@ -28,7 +28,7 @@ if (assetsDir && fs.existsSync(path.join(assetsDir, '_headers'))) {
 }
 const ruleMatch = (pat, p) => pat.endsWith('*') ? p.startsWith(pat.slice(0, -1)) : p === pat;
 const worker = (await import(pathToFileURL(modPath).href)).default;
-const types = { '.glb': 'model/gltf-binary', '.png': 'image/png', '.js': 'text/javascript', '.webp': 'image/webp', '.json': 'application/json' };
+const types = { '.glb': 'model/gltf-binary', '.png': 'image/png', '.js': 'text/javascript', '.webp': 'image/webp', '.mp3': 'audio/mpeg', '.json': 'application/json' };
 
 http.createServer(async (req, res) => {
   try {

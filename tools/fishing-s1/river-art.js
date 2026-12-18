@@ -78,3 +78,42 @@ function ssRiverSheet(c,key,frame,x,y,w,h,cols,px,py,scale){
  c.drawImage(img,(frame%cols)*w,Math.floor(frame/cols)*h,w,h,x-px*scale,y-py*scale,w*scale,h*scale);
  return true;
 }
+
+const ssRiverBcRoot='/fishing-s1/bc-v01/';
+const ssRiverBcArt={B:['b-dock-foreground','b-deep-shelf'],C:['c-rock-foreground','c-shallow-gravel','c-current-foam']};
+function ssRiverLoadSpotArt(spot){
+ for(const key of ssRiverArt)ssRiverLoadImage(key,ssRiverArtRoot);
+ for(const key of (ssRiverBcArt[spot]||[]))ssRiverLoadImage(key,ssRiverBcRoot);
+}
+function ssRiverArtView(){
+ if(ssRiver.spot==='A')return ssRiverAView();
+ if(!ssRiverBcArt[ssRiver.spot]?.every(key=>ssRiverImage(key))||!ssRiverArt.filter(key=>key!=='front-bank').every(key=>ssRiverImage(key)))return null;
+ const H=ssRiver.H,head=Math.min(31,H*.077);
+ return {head,sy:1-head/H,spot:ssRiver.spot};
+}
+function ssRiverPaintBc(c,W,H,surf,bot,bank,t,top,spot){
+ const deep=spot==='B',bottom=H+2;
+ c.drawImage(ssRiverImage('far-background'),0,0,780,198,0,top,W,surf-top+2);
+ c.fillStyle=deep?'#55705d26':'#ebdfad2e';c.fillRect(0,top,W,surf-top);
+ const g=c.createLinearGradient(0,surf,0,bottom);
+ g.addColorStop(0,deep?'#3a7775':'#48918a');g.addColorStop(.45,deep?'#23585b':'#387a72');g.addColorStop(1,deep?'#0e2733':'#335e56');
+ c.fillStyle=g;c.fillRect(0,surf,W,bottom-surf);
+ c.save();c.globalAlpha=deep?.19:.28;
+ c.drawImage(ssRiverImage('underwater-gradient'),0,197,780,323,0,surf,W,bottom-surf);c.restore();
+ // Clamp visual sediment height to the existing floor (no change to cast or fish geometry).
+ c.save();c.beginPath();c.rect(0,bot,W,bottom-bot);c.clip();
+ c.drawImage(ssRiverImage('bottom-tile'),0,21,780,119,0,bot,W,bottom-bot);
+ c.fillStyle=deep?'#132c31b8':'#67604780';c.fillRect(0,bot,W,bottom-bot);c.restore();
+ const floor=ssRiverImage(deep?'b-deep-shelf':'c-shallow-gravel');
+ c.drawImage(floor,0,0,780,160,0,bot-11,W,Math.max(20,bottom-bot+11));
+ ssRiverGrainFill(c,0,surf,W,bot-surf,.11);
+ const move=ssRiverMotion.matches?0:Math.floor(t*(deep?4:16))%W;
+ for(const x of [-move,W-move])c.drawImage(ssRiverImage('surface-tile'),x,surf-8,W+1,35);
+ if(!deep){
+  const foam=ssRiverImage('c-current-foam'),drift=ssRiverMotion.matches?0:Math.floor(t*34)%W;
+  for(const x of [-drift,W-drift])c.drawImage(foam,x,surf-2,W+1,Math.min(80,(bot-surf)*.5));
+ }
+ // Both authored ledges align the shared sprite foot at surf-6.
+ const ledge=ssRiverImage(deep?'b-dock-foreground':'c-rock-foreground');
+ c.drawImage(ledge,0,surf-(deep?30:33),bank*1.40,96);
+}

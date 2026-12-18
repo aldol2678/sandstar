@@ -7,6 +7,7 @@ Usage: patch.py <in.html> <out.html>
 """
 import json
 import sys
+import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -62,6 +63,30 @@ CSS = """<style id="river-s1-style">
 #fishWorldCanvas{display:block;width:100%;height:100%;image-rendering:pixelated;touch-action:none}
 #fishWorldGl{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none;cursor:grab}
 #fishWorldGl[hidden],#fishWorldCanvas[hidden]{display:none!important}
+#fishMapToggle,.fish-map-panel button{min-height:44px}
+.fish-map-panel{width:min(490px,calc(100vw - 24px));max-height:85dvh;overflow:auto;box-sizing:border-box; padding:14px;background:#173b3b;color:#f6f1d6;border:1px solid #a0b99a;border-radius:16px}
+.fish-direction{position:absolute;right:16px;bottom:calc(env(safe-area-inset-bottom) + 102px);z-index:2;display:flex;align-items:center;gap:7px;background:#173b3bef;color:#fff2c3;border:1px solid #e5cf90;border-radius:10px;padding:7px 10px;font-size:13px;font-weight:800;pointer-events:none}.fish-direction[hidden]{display:none}.fish-direction i{display:inline-block;font-style:normal;font-size:18px;line-height:1}
+.fish-map-panel::backdrop{background:#101c22bf}
+.fish-map-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.fish-map-head h2{font-size:17px;margin:0}
+.fish-map-panel button{background:#264d4b;color:#fff6d7;border:1px solid #78968a;border-radius:8px;padding-inline:9px;font-weight:bold}
+.fish-map-panel button[aria-pressed="true"]{border-color:#f1cd80;background:#526441}
+.fish-map-panel #fishMapSvg{display:block;width:100%;height:auto;margin:8px 0;border-radius:9px}
+.fish-map-panel p{font-size:13px;line-height:1.4;margin:8px 0 0}
+.fish-map-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}.fish-map-foot p{margin:0}.fish-map-foot button{flex:none;font-size:12px;white-space:nowrap}
+.fish-map-picks{display:flex;gap:5px}.fish-map-picks button{flex:1;font-size:12px;display:inline-flex;align-items:center;justify-content:center;gap:3px;padding-inline:4px}.fish-map-picks button svg{width:14px;height:14px;flex:none}
+.fish-world .farm-stats{flex-direction:row;align-items:center;max-width:none;gap:5px}
+.fish-world #fishWorldGuide{top:calc(env(safe-area-inset-top) + 70px)}
+.fish-world #fishWorldToast{top:calc(env(safe-area-inset-top) + 108px)}
+@media(max-width:520px){
+ .fish-world .farm-world-header{flex-direction:column;gap:3px}
+ .fish-world .farm-stats{width:100%;justify-content:flex-end}
+ .fish-world #fishWorldBag{margin-right:auto}
+ .fish-world .farm-heading strong{font-size:13px}
+ .fish-world #fishWorldGuide{top:calc(env(safe-area-inset-top) + 87px)}
+ .fish-world #fishWorldToast{top:calc(env(safe-area-inset-top) + 126px)}
+ #fishMapToggle{padding-inline:7px}
+}
+
 .keep-step{display:inline-flex;align-items:center;gap:6px;margin-top:4px}
 .keep-step button{min-width:40px;min-height:40px;border-radius:10px;font-weight:900}
 .keep-step b{font-size:12px;min-width:48px;text-align:center}
@@ -101,8 +126,15 @@ MARKUP = """ <section id="riverOverlay" role="dialog" aria-modal="true" aria-lab
  <section id="fishWorldRoot" class="farm-world fish-world" aria-label="도래 낚시터" hidden>
   <canvas id="fishWorldGl" aria-label="3D 도래 낚시터 · 화면을 끌면 시점이 돌아가요"></canvas>
   <canvas id="fishWorldCanvas" aria-label="걸어 다니는 낚시터 지형 (대체 화면)" hidden></canvas>
+  <dialog id="fishMap" class="fish-map-panel" aria-labelledby="fishMapTitle">
+   <div class="fish-map-head"><h2 id="fishMapTitle">도래 낚시터 지도</h2><button id="fishMapClose" type="button">닫기</button></div>
+   <svg id="fishMapSvg" viewBox="0 0 320 230" role="img" aria-label="도래 낚시터 전경"></svg>
+   <div class="fish-map-picks" aria-label="낚시 자리 안내"><button type="button" data-fish-map="A">A 완만한 강가</button><button type="button" data-fish-map="B">B 깊은 소</button><button type="button" data-fish-map="C">C 좁은 물살</button></div>
+   <div class="fish-map-foot"><p id="fishMapHint" aria-live="polite"></p><button id="fishMapGuideOff" type="button" hidden>안내 끄기</button></div>
+  </dialog>
   <div class="farm-world-hud">
-   <header class="farm-world-header"><div class="farm-heading"><strong>🎣 도래 낚시터</strong></div><div class="farm-stats"><span id="fishWorldBag" class="fcb-farm-chip">🐟 0·0·0</span><button id="fishViewReset" class="fcb-farm-bag" type="button">⟳ 시점</button><span class="scene-nav"><button type="button" data-scene-profile aria-label="광부 프로필 열기">프로필</button><button type="button" data-scene-menu aria-label="전체 메뉴 열기" aria-controls="ssHub" aria-expanded="false">☰ 메뉴</button></span></div></header>
+   <header class="farm-world-header"><div class="farm-heading"><strong>🎣 도래 낚시터</strong></div><div class="farm-stats"><span id="fishWorldBag" class="fcb-farm-chip">🐟 0·0·0</span><button id="fishMapToggle" class="fcb-farm-bag" type="button" aria-haspopup="dialog">지도</button><button id="fishViewReset" class="fcb-farm-bag" type="button">⟳ 시점</button><span class="scene-nav"><button type="button" data-scene-profile aria-label="광부 프로필 열기">프로필</button><button type="button" data-scene-menu aria-label="전체 메뉴 열기" aria-controls="ssHub" aria-expanded="false">☰ 메뉴</button></span></div></header>
+   <div id="fishDirection" class="fish-direction" hidden><i aria-hidden="true">↑</i><span></span></div>
    <div id="fishWorldGuide" class="farm-world-guide">자리 A 수초 강가 · B 선착장 끝 · C 바위 물살 · 🚪 서쪽 출구</div>
    <div class="farm-world-bottom">
     <div id="fishDpad" class="farm-dpad" aria-label="낚시터 이동 패드" role="group"><span class="farm-dpad-ring"></span><span class="farm-dpad-icon">✣</span><span class="farm-dpad-note">이동</span></div>
@@ -126,7 +158,14 @@ def patch(html):
     poses = {name: [p["fps"], p["loop"], [[*f["rect"][:2], *f["pivot"], *f["rod_tip"]] for f in p["frame_data"]]] for name, p in poses.items()}
     art = "const ssRiverPoseSpec=" + json.dumps(poses, separators=(",", ":")) + ";\n"
     art += (HERE / 'river-art.js').read_text(encoding='utf8')
-    ui = art + (HERE / 'river-ui.js').read_text(encoding='utf8') + (HERE / 'river-world.js').read_text(encoding='utf8') + (HERE / 'river-keep.js').read_text(encoding='utf8')
+    world = (HERE / 'river-world.js').read_text(encoding='utf8')
+    for marker, asset in [('BANK','c-opposing-bank'),('SHORE','shore-bank'),('PIER','pier-trestle')]:
+        mesh_file = HERE.parents[1] / f'assets/fishing-bc/{asset}.glb'
+        mesh = subprocess.check_output([sys.executable, str(HERE/'pack-mesh.py'), str(mesh_file)], text=True).strip() if mesh_file.exists() else 'null'
+        world = world.replace(f'/* FISH_BC_{marker} */ null',mesh,1)
+    audio_dir=HERE.parents[1] / 'assets/fishing-ambience'
+    ambient=(HERE / 'river-ambience.js').read_text(encoding='utf8').replace('/* FISH_AMBIENT */ false',str(all((audio_dir/name).exists() for name in ('b.mp3','c.mp3'))).lower(),1)
+    ui = art + (HERE / 'river-ui.js').read_text(encoding='utf8') + ambient + world + (HERE / 'river-keep.js').read_text(encoding='utf8')
     if '</script>' in core or '</script>' in ui:
         raise ValueError('script terminator inside fishing source')
 

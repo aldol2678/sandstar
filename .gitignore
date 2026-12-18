@@ -20,3 +20,7 @@ Thumbs.db
 *.log
 *.tmp
 *.bak
+
+# Fishing v4: licensed release inputs; restore locally from the private packet.
+assets/fishing-ambience/
+assets/fishing-bc/*.glb
