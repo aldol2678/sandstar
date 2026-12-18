@@ -59,3 +59,8 @@ bash tools/farm-cooking-b/build.sh /tmp/sandstar-fishing-v4
 python3 tools/fishing-s1/assemble-v4-worker.py /tmp/sandstar-fishing-v4/fcb-main.mjs /tmp/sandstar-fishing-v4/assets /tmp/sandstar-fishing-v4/fcb-release.mjs
 sha256sum /tmp/sandstar-fishing-v4/fcb-release.mjs
 ```
+
+## 여울 운영 QA 후속 · 길 안내 개선 후보
+- 지도를 닫고 기다려도 길 안내가 더는 시간으로 꺼지지 않는다. 목적지 도착, 지도에서 "안내 끄기", 낚시터 나가기 중 하나가 발생하면 끝난다. 기존 경로·충돌·저장에는 영향이 없다.
+- CHECK_GUIDE=1로 기존 8.5초 제한을 넘겨도 안내가 남는지, 취소와 도착으로 정상 해제되는지 검수한다.
+- 이 후속 변경은 PR 검수 대상이며 아직 운영 Worker v55에 배포하지 않았다.

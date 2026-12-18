@@ -30,7 +30,7 @@ function fwIconSvg(id,x,y,size){
 }
 
 var FW_SHORE=/* FISH_BC_SHORE */ null, FW_PIER=/* FISH_BC_PIER */ null;
-var fwMap=document.getElementById('fishMap'),fwMapChoice='A',fwGuideUntil=0,fwGuideSpot='',fwMapPicked=false;
+var fwMap=document.getElementById('fishMap'),fwMapChoice='A',fwGuideSpot='',fwMapPicked=false;
 function fwRoute(choice){
  const p=[fwPlayer.x,fwPlayer.y],a=FW_SPOTS[choice],pts=[p],push=(x,y)=>{if(Math.hypot(pts.at(-1)[0]-x,pts.at(-1)[1]-y)>.66)pts.push([x,y]);};
  const inDock=fwDock(p[0],p[1])&&p[0]>13.05;
@@ -47,7 +47,9 @@ function fwRoute(choice){
 }
 function fwDrawGuide(){
  const node=document.getElementById('fishDirection');
- const show=fishingWorldActive&&fwGuideSpot&&performance.now()<fwGuideUntil&&!fwMap.open&&!ssRiverIsOpen&&fishingWorldNearSpot()!==fwGuideSpot;
+ // Guidance is session-only: stop at arrival, not after an arbitrary timeout.
+ if(fwGuideSpot&&(!fishingWorldActive||fishingWorldNearSpot()===fwGuideSpot))fwGuideSpot='';
+ const show=fishingWorldActive&&fwGuideSpot&&!fwMap.open&&!ssRiverIsOpen;
  node.hidden=!show;if(!show)return;
  const [p,n]=fwRoute(fwGuideSpot);if(!n){node.hidden=true;return;}
  const dx=n[0]-p[0],dz=n[1]-p[1],yaw=fwRenderer==='three'?fwYaw:0;
@@ -79,6 +81,7 @@ function fwMapDraw(choice){
   b.setAttribute('aria-pressed',String(b.dataset.fishMap===choice));
   if(!b.querySelector('svg'))b.insertAdjacentHTML('afterbegin',fwIconSvg(b.dataset.fishMap,0,0,14));
  }
+ document.getElementById('fishMapGuideOff').hidden=!fwGuideSpot&&!fwMapPicked;
  document.getElementById('fishMapHint').textContent={A:'수초가 보이는 강가. 마을 입구에서 남동쪽.',B:'나무 선착장 끝. 물 안으로 내려가지 않아도 돼요.',C:'남쪽 물가를 따라 바위 옆으로. 하얀 거품 띠가 물살이에요.'}[choice];
 }
 var fishingWorldActive=false,fwPlayer={x:4.6,y:11,face:'down'},fwKeys=new Set(),fwJoy={x:0,y:0},fwPointer=null;
@@ -128,6 +131,7 @@ function fishingWorldActivate(){
  void ssBgmSwitchRegion(TOWN_WORLD_ID);
 }
 function fishingWorldDeactivate(){
+ fwGuideSpot='';fwMapPicked=false;
  if(fwMap?.open)fwMap.close();
  if(typeof ssRiverIsOpen!=='undefined'&&ssRiverIsOpen)ssRiverClose();
  fishingWorldClearInput();fishingWorldActive=false;fwAmbientSync();fwRoot.hidden=true;t25Root.hidden=false;$('app').classList.remove('fish-world-active');
@@ -551,11 +555,15 @@ function fw3Render(){
   document.getElementById('fishMapClose').focus();
  });
  document.getElementById('fishMapClose').addEventListener('click',()=>fwMap.close());
+ document.getElementById('fishMapGuideOff').addEventListener('click',()=>{
+  fwGuideSpot='';fwMapPicked=false;fwMapDraw(fishingWorldNearSpot()||fwMapChoice);
+  document.getElementById('fishMapClose').focus();
+ });
  for(const b of fwMap.querySelectorAll('[data-fish-map]'))b.addEventListener('click',()=>{fwMapPicked=true;fwMapDraw(b.dataset.fishMap);});
  fwMap.addEventListener('close',()=>{
   fishingWorldClearInput();
   if(!fishingWorldActive)return;
-  if(fwMapPicked){fwGuideSpot=fwMapChoice;fwGuideUntil=performance.now()+8500;}
+  if(fwMapPicked)fwGuideSpot=fwMapChoice;
   fwDrawGuide();document.getElementById('fishMapToggle').focus();
  });
  const setJoy=e=>{const r=pad.getBoundingClientRect(),dx=(e.clientX-r.left-r.width/2)/(r.width*.34),dy=(e.clientY-r.top-r.height/2)/(r.height*.34),n=Math.max(1,Math.hypot(dx,dy));fwJoy={x:dx/n,y:dy/n};};

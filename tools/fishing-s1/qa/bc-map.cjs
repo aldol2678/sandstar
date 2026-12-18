@@ -73,6 +73,20 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(await p.locator('#fishMap[open]').count(),0);
   await p.locator('#fishDirection').waitFor({state:'visible'});
   assert.match(await p.locator('#fishDirection').textContent(),/C 좁은 물살/);
+  if(process.env.CHECK_GUIDE==='1'){
+   await sleep(9500); // Longer than the old 8.5-second automatic cutoff.
+   assert.ok(await p.locator('#fishDirection').isVisible(),'guide persists despite pausing in place');
+   await p.locator('#fishMapToggle').click();
+   assert.ok(await p.locator('#fishMapGuideOff').isVisible(),'cancel is offered for an active guide');
+   assert.equal(await p.locator('#fishMap').evaluate(x=>x.scrollWidth>x.clientWidth+1),false);
+   await p.locator('#fishMapGuideOff').click();
+   await p.locator('#fishMapClose').click();
+   await p.locator('#fishDirection').waitFor({state:'hidden'});
+   await p.locator('#fishMapToggle').click();
+   await p.locator('[data-fish-map=C]').click();
+   await p.locator('#fishMapClose').click();
+   await p.locator('#fishDirection').waitFor({state:'visible'});
+  }
   async function walk(points){
    if(mobile){const [x,y]=points.at(-1);assert.equal(await p.evaluate(([a,b])=>window.__sandstarFishingWorld.testMove(a,b),[x,y]),true);return;}
    for(const [tx,ty] of points){
@@ -96,6 +110,13 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   for(const spot of ['A','B','C']){
    await walk(point[spot]);
    assert.equal((await st()).nearSpot,spot);
+   if(process.env.CHECK_GUIDE==='1'&&spot==='C'){
+    await p.locator('#fishDirection').waitFor({state:'hidden'});
+    await p.locator('#fishMapToggle').click();
+    assert.equal(await p.locator('#fishMapGuideOff').isVisible(),false,'arrival clears the guide, not only hides it');
+    await p.locator('#fishMapClose').click();
+    console.log('PASS',mode,'persistent guide, cancellation, and arrival');
+   }
    if(spot==='B'){
     await p.locator('#fishMapToggle').click();
     await p.locator('[data-fish-map=C]').click();

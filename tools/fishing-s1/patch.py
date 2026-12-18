@@ -72,6 +72,7 @@ CSS = """<style id="river-s1-style">
 .fish-map-panel button[aria-pressed="true"]{border-color:#f1cd80;background:#526441}
 .fish-map-panel #fishMapSvg{display:block;width:100%;height:auto;margin:8px 0;border-radius:9px}
 .fish-map-panel p{font-size:13px;line-height:1.4;margin:8px 0 0}
+.fish-map-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}.fish-map-foot p{margin:0}.fish-map-foot button{flex:none;font-size:12px;white-space:nowrap}
 .fish-map-picks{display:flex;gap:5px}.fish-map-picks button{flex:1;font-size:12px;display:inline-flex;align-items:center;justify-content:center;gap:3px;padding-inline:4px}.fish-map-picks button svg{width:14px;height:14px;flex:none}
 .fish-world .farm-stats{flex-direction:row;align-items:center;max-width:none;gap:5px}
 .fish-world #fishWorldGuide{top:calc(env(safe-area-inset-top) + 70px)}
@@ -129,7 +130,7 @@ MARKUP = """ <section id="riverOverlay" role="dialog" aria-modal="true" aria-lab
    <div class="fish-map-head"><h2 id="fishMapTitle">도래 낚시터 지도</h2><button id="fishMapClose" type="button">닫기</button></div>
    <svg id="fishMapSvg" viewBox="0 0 320 230" role="img" aria-label="도래 낚시터 전경"></svg>
    <div class="fish-map-picks" aria-label="낚시 자리 안내"><button type="button" data-fish-map="A">A 완만한 강가</button><button type="button" data-fish-map="B">B 깊은 소</button><button type="button" data-fish-map="C">C 좁은 물살</button></div>
-   <p id="fishMapHint" aria-live="polite"></p>
+   <div class="fish-map-foot"><p id="fishMapHint" aria-live="polite"></p><button id="fishMapGuideOff" type="button" hidden>안내 끄기</button></div>
   </dialog>
   <div class="farm-world-hud">
    <header class="farm-world-header"><div class="farm-heading"><strong>🎣 도래 낚시터</strong></div><div class="farm-stats"><span id="fishWorldBag" class="fcb-farm-chip">🐟 0·0·0</span><button id="fishMapToggle" class="fcb-farm-bag" type="button" aria-haspopup="dialog">지도</button><button id="fishViewReset" class="fcb-farm-bag" type="button">⟳ 시점</button><span class="scene-nav"><button type="button" data-scene-profile aria-label="광부 프로필 열기">프로필</button><button type="button" data-scene-menu aria-label="전체 메뉴 열기" aria-controls="ssHub" aria-expanded="false">☰ 메뉴</button></span></div></header>
