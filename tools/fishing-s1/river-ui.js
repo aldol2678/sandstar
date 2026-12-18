@@ -2,6 +2,7 @@
 let ssRiverIsOpen=false,ssRiverRaf=0,ssRiverLast=0,ssRiverSeq=0;
 const ssRiver={fixedSpot:'',spot:'B',phase:'idle',fish:[],lure:null,hold:false,holdT:0,lastPullT:0,idleLureT:0,hint:'',hintUntil:0,
  bite:null,fight:null,paused:false,ready:0,result:null,card:null,spawnT:0,t:0,W:360,H:300,dpr:1,pointerId:null,savedQuarter:0,lastMsg:''};
+let ssRiverAim=null;
 function ssRiverEl(id){return document.getElementById(id);}
 function ssRiverState(){return game?.livingP0?.river||null;}
 function ssRiverRand(a,b){return a+Math.random()*(b-a);}
@@ -19,7 +20,7 @@ function ssRiverSpawn(initial){
   interest:0,state:'roam',turnT:ssRiverRand(1.5,4),react:0,leaveT:0,stayT:ssRiverRand(22,40),patrol:[ssRiver.W*ssRiverRand(.3,.5),ssRiver.W*ssRiverRand(.7,.95)]});
 }
 function ssRiverResetWater(){
- ssRiver.fish=[];ssRiver.lure=null;ssRiver.bite=null;ssRiver.spawnT=0;ssRiver.idleLureT=0;
+ ssRiverAim=null;ssRiver.fish=[];ssRiver.lure=null;ssRiver.bite=null;ssRiver.spawnT=0;ssRiver.idleLureT=0;
  const n=ssRiver.spot==='B'?3:3+(Math.random()<.4?1:0);for(let i=0;i<n;i++)ssRiverSpawn(true);
 }
 function ssRiverResize(){
@@ -47,7 +48,7 @@ function ssRiverOpen(fixedSpot){
  ssRiver.fixedSpot=fishingWorldActive?near:'';ssRiver.spot=at?at.spot:near;
  ssRiver.phase='idle';ssRiver.result=null;ssRiver.card=null;ssRiver.paused=false;ssRiver.hold=false;ssRiver.fight=null;ssRiver.hint='';ssRiver.hintUntil=0;
  ssRiverCastAt=-Infinity;ssRiverPoseName='';
- if(ssRiver.spot==='A')for(const key of ssRiverArt)ssRiverLoadImage(key,ssRiverArtRoot);
+ ssRiverLoadSpotArt(ssRiver.spot);
  ssRiverResize();ssRiverResetWater();
  if(at){ssRiverStartFight(at,true);}
  else if(game.livingP0.fishing){ssRiver.card='legacy';}
@@ -68,7 +69,7 @@ function ssRiverClose(){
 function ssRiverSetSpot(id){
  if(!livingOwn(RIVER_SPOTS,id)||ssRiver.phase==='fight'||ssRiver.phase==='bite')return;
  if(ssRiver.fixedSpot&&id!==ssRiver.fixedSpot){ssRiverSay('다른 자리는 낚시터에서 걸어가서 골라요',2.4);return;}
- ssRiver.spot=id;ssRiver.phase='idle';ssRiverResetWater();ssRiverSay(RIVER_SPOTS[id].desc,3.5);ssRiverRender();
+ ssRiver.spot=id;ssRiverLoadSpotArt(id);ssRiver.phase='idle';ssRiverResetWater();ssRiverSay(RIVER_SPOTS[id].desc,3.5);ssRiverRender();
 }
 function ssRiverSay(text,sec=2.6){ssRiver.hint=text;ssRiver.hintUntil=ssRiver.t+sec;const el=ssRiverEl('riverHint');if(el)el.textContent=text;}
 function ssRiverValidX(x){
@@ -82,7 +83,7 @@ function ssRiverCast(tx){
  if(ssRiver.paused||ssRiver.card||!game.livingP0.rod)return;
  if(ssRiver.phase==='lure'){ssRiverSay('먼저 회수하거나 찌를 지켜보세요');return;}
  if(ssRiver.phase!=='idle')return;
- const x=ssRiverValidX(tx);
+ const x=ssRiverValidX(tx);ssRiverAim=null;
  ssRiverCastAt=ssRiver.t;
  ssRiver.lure={x,y:ssRiverSurface()+4,vy:0,drop:0};ssRiver.phase='lure';
  for(const f of ssRiver.fish){if(f.state==='leave')continue;if(Math.abs(f.x-x)<ssRiver.W*.3){f.interest=Math.max(f.interest,.2);f.react=1.2;f.dir=x>=f.x?1:-1;}}ssRiver.idleLureT=0;ssRiver.lastPullT=0;ssRiver.holdT=0;
@@ -291,8 +292,8 @@ function ssRiverDraw(){
  const cv=ssRiverEl('riverCanvas');if(!cv)return;const c=cv.getContext('2d'),W=ssRiver.W,H=ssRiver.H,s=ssRiverLive();
  c.setTransform(ssRiver.dpr,0,0,ssRiver.dpr,0,0);
  const surf=ssRiverSurface(),bot=ssRiverBottom(),bank=ssRiverBankX(),t=ssRiver.t;
- const art=ssRiverAView();
- if(art){c.translate(0,art.head);c.scale(1,art.sy);ssRiverPaintA(c,W,H,surf,bot,bank,t,-art.head/art.sy);}else{
+ const art=ssRiverArtView();
+ if(art){c.translate(0,art.head);c.scale(1,art.sy);if(art.spot)ssRiverPaintBc(c,W,H,surf,bot,bank,t,-art.head/art.sy,art.spot);else ssRiverPaintA(c,W,H,surf,bot,bank,t,-art.head/art.sy);}else{
  const sky=c.createLinearGradient(0,0,0,surf);sky.addColorStop(0,'#b9e3dc');sky.addColorStop(1,'#d9efd3');c.fillStyle=sky;c.fillRect(0,0,W,surf);
  const lit=game.storyM1?.springRepaired;
  const g=c.createLinearGradient(0,surf,0,H);g.addColorStop(0,lit?'#3f9fae':'#4a8b96');g.addColorStop(1,'#163d4a');c.fillStyle=g;c.fillRect(0,surf,W,H-surf);
@@ -305,9 +306,9 @@ function ssRiverDraw(){
  ssRiverFlowOverlay(c,W,H,surf,bot,t,s);
  // blocked zones (weeds / rock)
  for(const [a,b] of s.blocks){const A=a*W,B=b*W;
-  if(art){const w=Math.min(48,Math.max(19,(B-A)*.72));for(let x=A;x<B;x+=w*.72)c.drawImage(ssRiverImage('prop-reeds'),x-w*.11,bot-w*.82,w,w*.87);}
+  if(art&&!art.spot){const w=Math.min(48,Math.max(19,(B-A)*.72));for(let x=A;x<B;x+=w*.72)c.drawImage(ssRiverImage('prop-reeds'),x-w*.11,bot-w*.82,w,w*.87);}
   else if(ssRiver.spot==='A'){c.fillStyle='#3e7a46';for(let x=A;x<B;x+=7){c.fillRect(x,surf-10-Math.sin(x)*4,3,bot-surf+10);}}
-  else{c.fillStyle='#6f6f66';c.beginPath();c.moveTo(A,bot);c.lineTo(A+8,surf-14);c.lineTo(B-6,surf-18);c.lineTo(B,bot);c.fill();}
+  else{c.fillStyle=art?.spot==='C'?'#687e70':'#6f6f66';c.beginPath();c.moveTo(A,bot);c.lineTo(A+8,surf-14);c.lineTo(B-6,surf-18);c.lineTo(B,bot);c.fill();}
   if(ssRiver.phase==='idle'){c.save();c.strokeStyle='#ffd27a';c.lineWidth=1;c.setLineDash([4,4]);c.strokeRect(A,surf-22,B-A,18);c.restore();
    c.fillStyle='#ffd27a';c.font='bold 10px system-ui';c.textAlign='center';c.fillText('불가',(A+B)/2,surf-9);}
  }
@@ -317,6 +318,11 @@ function ssRiverDraw(){
  c.fillStyle='#6e9a52';c.fillRect(0,surf-6,bank,8);c.fillStyle='#7b5a3c';c.fillRect(0,surf+2,bank,H);
  c.fillStyle='#2b3b49';c.fillRect(bank-22,surf-34,10,28);c.fillStyle='#f1c99b';c.fillRect(bank-23,surf-44,12,11);
  c.strokeStyle='#8a5b33';c.lineWidth=3;c.beginPath();c.moveTo(bank-12,surf-24);c.lineTo(tipX,tipY);c.stroke();
+ }
+ if(ssRiver.spot==='C'&&ssRiver.phase==='idle'&&!ssRiver.card&&game?.livingP0?.rod){
+  const x=ssRiverValidX(ssRiverAim??W*.62),y=surf+4;
+  c.save();c.strokeStyle='#fff4ba';c.lineWidth=1.5;c.setLineDash([4,4]);c.beginPath();c.moveTo(tipX,tipY);c.quadraticCurveTo((tipX+x)/2,Math.min(tipY,y)-16,x,y);c.stroke();
+  c.setLineDash([]);c.lineWidth=2;c.beginPath();c.ellipse(x,y,8,3.5,0,0,Math.PI*2);c.stroke();c.restore();
  }
  // fish shadows
  const drawFish=(x,y,size,dir,species,alpha,glow,bend)=>{
@@ -428,8 +434,14 @@ function ssRiverCardAction(act){
 (function ssRiverWire(){
  const root=ssRiverEl('riverOverlay');if(!root)return;
  const cv=ssRiverEl('riverCanvas'),hold=ssRiverEl('riverHold');
+ cv.addEventListener('pointermove',e=>{
+  if(ssRiver.spot!=='C'||ssRiver.phase!=='idle'||e.pointerType==='touch')return;
+  const r=cv.getBoundingClientRect(),v=ssRiverArtView(),y=v?(e.clientY-r.top-v.head)/v.sy:e.clientY-r.top,x=e.clientX-r.left;
+  ssRiverAim=y>=ssRiverSurface()-30&&x>=ssRiverBankX()?x:null;
+ });
+ cv.addEventListener('pointerleave',()=>{ssRiverAim=null;});
  cv.addEventListener('pointerdown',e=>{e.preventDefault();if(ssRiver.phase!=='idle'){if(ssRiver.phase==='bite')ssRiverHook();return;}
-  const r=cv.getBoundingClientRect(),x=e.clientX-r.left,view=ssRiverAView(),screenY=e.clientY-r.top,y=view?(screenY-view.head)/view.sy:screenY;
+  const r=cv.getBoundingClientRect(),x=e.clientX-r.left,view=ssRiverArtView(),screenY=e.clientY-r.top,y=view?(screenY-view.head)/view.sy:screenY;
   if(y<ssRiverSurface()-30||x<ssRiverBankX()){ssRiverSay('물 위를 눌러 던지세요');return;}ssRiverCast(x);});
  hold.addEventListener('pointerdown',e=>{e.preventDefault();if(ssRiver.pointerId!==null)return;ssRiver.pointerId=e.pointerId;try{hold.setPointerCapture(e.pointerId);}catch(_){}ssRiverPress();});
  const up=e=>{if(ssRiver.pointerId!==e.pointerId)return;ssRiver.pointerId=null;ssRiverRelease();};
