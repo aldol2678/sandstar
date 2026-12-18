@@ -1,8 +1,9 @@
 """Give the mine a continuous density-field terrain on a generated, tools-enabled game HTML.
 
-Opt-in research build (tools/farm-cooking-b/build.sh --mesh). Tile ids, rewards and game.edits are
-unchanged; the dug surface is saved in the separate field game.meshMineV1. The build saves under
-its own lab key and reads the official save only as a copy, so the official save is never written.
+Opt-in research build (tools/farm-cooking-b/build.sh --mesh). Tile ids and game.edits are unchanged;
+the dug surface is saved in the separate field game.meshMineV1 and materials are paid by volume
+through the ledger in game.meshLedgerV1. The build saves under its own lab key and reads the
+official save only as a copy, so the official save is never written.
 """
 import sys
 from pathlib import Path
@@ -63,6 +64,15 @@ def patch(html):
             "ssMineNotice('마을 바닥은 보호되어 채굴할 수 없어요');return;}let t=tile(x,y);"
             "if(!force&&t!=='chest'&&t!=='bed'&&meshOn()){meshTap();return;}")
 
+    # rewards: inside the mine, materials are paid from the volume ledger (one tile = one unit)
+    replace("  game.inv[orig]=(game.inv[orig]||0)+1;\n  popText(x,y,'+1 '+(MATERIAL_NAMES[orig]||orig),ORES.has(t)?'#f3de94':'#d7f7dd');\n",
+            "  if(meshOn())meshLedgerTile(x,y,orig);else{game.inv[orig]=(game.inv[orig]||0)+1;\n"
+            "  popText(x,y,'+1 '+(MATERIAL_NAMES[orig]||orig),ORES.has(t)?'#f3de94':'#d7f7dd');}\n")
+    replace("   game.inv[orig]++;game.pickaxeForge.bonusOreDrops=",
+            "   if(meshOn())meshLedgerBonus(x,y,orig);else game.inv[orig]++;game.pickaxeForge.bonusOreDrops=")
+    replace(" if(SS_CARGO_WEIGHTS[orig])ssCargoCollect(orig,Math.max(0,(game.inv[orig]||0)-cargoBefore));",
+            " if(SS_CARGO_WEIGHTS[orig]&&!meshOn())ssCargoCollect(orig,Math.max(0,(game.inv[orig]||0)-cargoBefore));")
+
     # drawing
     replace('function drawHighlight(){\n', 'function drawHighlight(){if(meshOn()){meshDrawAim();return;}\n')
     replace(" for(let y=fromY;y<=toY;y++)for(let x=fromX;x<=toX;x++){let t=tile(x,y);if(!t)continue;let sx=Math.round(x*T-camera.x),sy=Math.round(y*T-camera.y);ctx.drawImage(sprite(t,(x*3+y*7)&3),sx,sy,T+1,T+1);",
@@ -82,7 +92,8 @@ def patch(html):
     replace(" const fade=visionFade();if(fade<=0)return;\n updateVisionCache();\n const fromX=Math.floor(camera.x/T),toX=Math.ceil((camera.x+viewW)/T),fromY=Math.floor(camera.y/T),toY=Math.ceil((camera.y+viewH)/T);\n ctx.save();ctx.globalAlpha=fade;\n",
             " const fade=visionFade();if(fade<=0)return;\n updateVisionCache();\n if(meshOn()){meshDrawFog(fade);return;}\n const fromX=Math.floor(camera.x/T),toX=Math.ceil((camera.x+viewW)/T),fromY=Math.floor(camera.y/T),toY=Math.ceil((camera.y+viewH)/T);\n ctx.save();ctx.globalAlpha=fade;\n")
     replace("throw Error('bad save');d.shelter=",
-            "throw Error('bad save');d.meshMineV1=meshNormalizeSave(d.meshMineV1);if(!d.meshMineV1)delete d.meshMineV1;meshSeedBound=null;d.shelter=")
+            "throw Error('bad save');d.meshMineV1=meshNormalizeSave(d.meshMineV1);if(!d.meshMineV1)delete d.meshMineV1;"
+            "d.meshLedgerV1=meshNormalizeLedger(d.meshLedgerV1);if(!d.meshLedgerV1)delete d.meshLedgerV1;meshSeedBound=null;d.shelter=")
     return html
 
 

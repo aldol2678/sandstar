@@ -1,19 +1,25 @@
 /* SANDSTAR mining mesh 2026-12-18 (mining-mesh-20261218): continuous density terrain for the mine.
-   Tile ids, rewards and game.edits stay as they are: a tile is still removed from game.edits when
-   less than half of it is left, and the dug surface is kept in game.meshMineV1. The build saves
-   under its own lab key and only reads the official save as a copy (see patch.py). */
+   Tile ids and game.edits stay as they are: a tile is still removed from game.edits when less
+   than half of it is left, and the dug surface is kept in game.meshMineV1. Materials are paid by
+   volume through a ledger of their own (game.meshLedgerV1, see core.js createLedger). The build
+   saves under its own lab key and only reads the official save as a copy (see patch.py). */
 const MESH_KINDS=new Set(['dirt','grass','stone','sand','snow','orecoal','copper','iron','crystal','titanium','starshard','amber','opal','relic']);
 const MESH_TEX=16,MESH_BREAK_FRAC=.5,MESH_STEP_UP=.5,MESH_HEAD_SLIP=.2,MESH_SLOPE_UP=.09;
 // gain .5: a vertex opens when half its density is gone, so half the rate makes a tile aimed at
 // its centre last as long as its tile HP did. Pad digging bites MESH_PAD_BITE ahead of the rock
 // face so that a shaft still advances about one tile per tile-HP.
 const MESH_TOOL={pickaxe:{R:.72,inner:.45,gain:.5},drill:{R:.5,inner:.6,gain:.45},hammer:{R:1,inner:.3,gain:.5}};
-const MESH_PAD_BITE=.55,MESH_PAD_DRILL_R=.68,MESH_PAD_DRILL_GAIN=1.3,MESH_TAP=.18,MESH_REACH_SLACK=.1; // the pointer reaches as far as a tile centre did
+const MESH_PAD_BITE=.55,MESH_PAD_DRILL_R=.68,MESH_PAD_DRILL_GAIN=1.55,MESH_TAP=.18,MESH_REACH_SLACK=.1; // the pointer reaches as far as a tile centre did
+// In the tile build a pad-driven drill loses the rock for a moment whenever tiles give way (the
+// miner has to drop into reach of the next one): about .035 s per tile. The bit turns free for
+// the same time here, so heat and spin build up as they did.
+const MESH_PAD_DRILL_REST=.035;
 let meshEnabled=!/[?&]mesh=0(&|$)/.test(location.search);
 let meshCore=null,meshSeedBound=null,meshId='',meshRev=0,meshSaveDirty=false,meshSaveFail=null,meshSaveFailNoticeAt=-1e9;
 // every vertex of the mine dug at once encodes to about 2.2M characters, so this is never met in play
 const MESH_SAVE_MAX=3e6;
-let meshPtr=null,meshStroke=null,meshFxTimer=0,meshBreakingKey=null,meshWire=false,meshArtState=-1;
+let meshPtr=null,meshStroke=null,meshFxTimer=0,meshBreakingKey=null,meshWire=false,meshArtState=-1,meshDrillRest=0;
+let meshLedger=null;
 let meshCrack={stage:0,at:-1e9},meshStats={carves:0,breaks:0,rasters:0,rasterMs:0,slivers:0,unstuck:0,lastAim:null};
 const meshPictures=new Map(),meshTexelCache=new Map(),meshArtTexels=new Map();
 let meshBufD=null,meshBufDmg=null;
@@ -21,6 +27,12 @@ let meshBufD=null,meshBufDmg=null;
 function meshNormalizeSave(raw){
  if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.v!==1||typeof raw.id!=='string'||raw.id.length>40||typeof raw.o!=='string'||raw.o.length>MESH_SAVE_MAX)return undefined;
  return {v:1,id:raw.id,rev:Number.isSafeInteger(raw.rev)&&raw.rev>=0?raw.rev:0,o:raw.o};
+}
+function meshNormalizeLedger(raw){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.v!==1||typeof raw.id!=='string'||raw.id.length>40)return undefined;
+ const probe=SSMeshCore.createLedger();
+ if(!probe.decode(raw))return undefined;
+ return {v:1,id:raw.id,...probe.encode()};
 }
 function meshTileCode(x,y){
  if(x<0||x>=WW||y>=WH)return 2;if(y<0)return 0;
@@ -44,13 +56,20 @@ function meshSync(){
  const sv=game.meshMineV1;
  if(meshCore&&meshSeedBound===game.seed&&sv&&sv.id===meshId){
   if(sv.rev!==meshRev){sv.rev=meshRev;meshSaveDirty=true;} // a rolled-back draft: memory is newer
+  if(!game.meshLedgerV1||game.meshLedgerV1.id!==meshId)meshSaveDirty=true;
   return true;
  }
  meshCore=SSMeshCore.create({W:WW,H:WH,S:4,CH:8,seed:game.seed,host:{code:meshTileCode,amp:meshTileAmp}});
- meshPictures.clear();meshSeedBound=game.seed;meshStroke=null;meshSaveDirty=false;
+ meshPictures.clear();meshSeedBound=game.seed;meshStroke=null;meshSaveDirty=false;meshDrillRest=0;
  const ok=meshNormalizeSave(sv);
  if(ok){meshCore.decode(ok.o);meshId=ok.id;meshRev=ok.rev;game.meshMineV1=ok;}
  else{meshId=Date.now().toString(36)+Math.floor(Math.random()*1e9).toString(36);meshRev=0;game.meshMineV1={v:1,id:meshId,rev:0,o:''};}
+ // the ledger belongs to one surface: with another surface (or none stored) it starts empty,
+ // and tiles dug before simply pay as whole tiles when they give way
+ meshLedger=SSMeshCore.createLedger();
+ const lg=meshNormalizeLedger(game.meshLedgerV1);
+ if(lg&&lg.id===meshId)meshLedger.decode(lg);
+ game.meshLedgerV1={v:1,id:meshId,...meshLedger.encode()};
  return true;
 }
 function meshOn(){return meshEnabled&&ssRegion==='mine'&&!!p&&meshSync();}
@@ -62,7 +81,42 @@ function meshPrepareSave(){
  // Tiles and their surface are written together or not at all: a save that cannot hold the
  // surface fails as a whole, and the previous save stays as it was.
  if(o.length>MESH_SAVE_MAX)throw Error('mesh surface too large to save');
- meshRev++;game.meshMineV1={v:1,id:meshId,rev:meshRev,o};meshSaveDirty=false;
+ meshRev++;game.meshMineV1={v:1,id:meshId,rev:meshRev,o};
+ game.meshLedgerV1={v:1,id:meshId,...meshLedger.encode()};meshSaveDirty=false;
+}
+// Reward ledger: rock removed from standing tiles is credited by volume, the rest of a tile when
+// it gives way (breakBlock), and whole items are paid from what has been credited.
+function meshLedgerKind(t){return t==='grass'||t==='sand'||t==='snow'?'dirt':t;}
+function meshLedgerSettle(x,y,quiet){
+ const got={};
+ const n=meshLedger.settle(k=>ssCargoCanCollect(k,1),k=>{
+  game.inv[k]=(game.inv[k]||0)+1;if(SS_CARGO_WEIGHTS[k])ssCargoCollect(k,1);got[k]=(got[k]||0)+1;
+ },{x,y});
+ if(!n)return 0;
+ meshSaveDirty=true;
+ if(!quiet)for(const k of Object.keys(got))popText(x,y,`+${got[k]} ${MATERIAL_NAMES[k]||k}`,ORES.has(k)?'#f3de94':'#d7f7dd');
+ return n;
+}
+function meshLedgerAbsorb(x,y){
+ const vol=meshCore.takeVolume();if(!vol.length)return;
+ let credited=0;
+ for(let i=0;i<vol.length;i+=2){
+  const cell=vol[i],tx=cell%WW,ty=(cell-tx)/WW,t=tile(tx,ty);
+  if(!meshCarvable(tx,ty,t)||t==='relic')continue; // rubble of a tile that was paid in full, or no material
+  credited+=meshLedger.credit(meshLedgerKind(t),cell,vol[i+1]);
+ }
+ if(credited){meshSaveDirty=true;meshLedgerSettle(x,y,false);}
+}
+// breakBlock pays through these two while the mesh is on (see patch.py)
+function meshLedgerDirect(orig){game.inv[orig]=(game.inv[orig]||0)+1;if(SS_CARGO_WEIGHTS[orig])ssCargoCollect(orig,1);}
+function meshLedgerTile(x,y,orig){
+ // a material name the ledger does not take is paid as the tile build pays it
+ try{meshLedger.close(orig,y*WW+x);}catch(e){meshLedgerDirect(orig);popText(x,y,'+1 '+(MATERIAL_NAMES[orig]||orig),'#d7f7dd');return;}
+ meshSaveDirty=true;meshLedgerSettle(x,y,false);
+}
+function meshLedgerBonus(x,y,orig){
+ try{meshLedger.bonus(orig,1);}catch(e){meshLedgerDirect(orig);return;}
+ meshSaveDirty=true;meshLedgerSettle(x,y,true);
 }
 // Called by saveGame with the outcome of the write. A failed write leaves the stored save
 // untouched (terrain and rewards of the last good save); the player is told, also on silent
@@ -163,10 +217,13 @@ function meshRopeSight(faceX,faceY){
 }
 // Contact: the tile rule names a face point on the tile's edge; the rope really touches the
 // first rock from there towards the middle of the anchor tile.
+// Only rock of the anchor tile itself counts: rubble left in a cell whose tile has been
+// collected neither takes a rope nor keeps one.
 function meshRopeContact(x,y,faceX,faceY,up){
  let dx=up?0:x+.5-faceX,dy=up?-1:y+.5-faceY;const len=Math.hypot(dx,dy)||1;dx/=len;dy/=len;
  for(let d=0;d<=1.05;d+=.04){
   const cx=faceX+dx*d,cy=faceY+dy*d;
+  if(Math.floor(cx)!==x||Math.floor(cy)!==y)continue;
   if(meshSolidPoint(cx,cy))return {faceX:cx-dx*.02,faceY:cy-dy*.02};
  }
  return null;
@@ -175,14 +232,16 @@ function meshRopeSupport(a){
  let hits=0,n=0;
  for(let iy=-6;iy<=6;iy++)for(let ix=-6;ix<=6;ix++){
   if(ix*ix+iy*iy>36)continue;n++;
-  if(meshSolidPoint(a.faceX+ix*MESH_ROPE_CONTACT_R/6,a.faceY+iy*MESH_ROPE_CONTACT_R/6))hits++;
+  const sx=a.faceX+ix*MESH_ROPE_CONTACT_R/6,sy=a.faceY+iy*MESH_ROPE_CONTACT_R/6;
+  if(Math.floor(sx)===a.x&&Math.floor(sy)===a.y&&meshSolidPoint(sx,sy))hits++;
  }
  return {hits,n};
 }
-// The rope holds while rock is left at its contact and lets go the tick it is gone, whatever
-// is left of the anchor tile elsewhere.
+// The rope holds while its anchor tile stands and that tile has rock at the contact. It lets go
+// the tick either is gone: the tile is collected (as in the tile build), or the contact is dug out.
 function meshRopeHolds(a){
  if(!a)return false;
+ if(!solid(tile(a.x,a.y)))return false;
  if(!a.contact){ // anchors made by tile rules (aimed shots, surface exits): put them on the real surface once
   const c=meshRopeContact(a.x,a.y,a.faceX,a.faceY,false);
   if(!c)return false;
@@ -283,21 +342,23 @@ function meshHostRock(x,y){
  if(ORES.has(base)||base==='relic')return y-terrain(x)<6?'dirt':'stone';
  return base==='grass'?'dirt':base;
 }
-// Damage per second of work on one tile; 0 keeps it whole (fixed tiles, or ore that cannot be carried).
+// Damage per second of work on one tile. 0: a fixed tile. Below 0: ore that cannot be carried,
+// which is kept whole, edges included, so nothing of it is seen to wear away while it pays nothing.
 function meshFactor(tx,ty){
  const t=tile(tx,ty);
- if(!t){const k=meshHostRock(tx,ty)||'dirt';return miningRate(k)/tileHP(k);} // leftover rock: no reward
+ if(!t){const k=meshHostRock(tx,ty)||'dirt';return miningRate(k)/tileHP(k);} // rubble of a paid tile: no reward
  if(!meshCarvable(tx,ty,t))return 0;
  const orig=t==='grass'||t==='sand'||t==='snow'?'dirt':t;
  if(SS_CARGO_WEIGHTS[orig]){
   const bonus=ORES.has(t)&&pickaxeOreBonusRate()>0&&rand(tx,ty,943)<pickaxeOreBonusRate()?1:0;
   if(!ssCargoCanCollect(orig,1+bonus)){
-   if(performance.now()-ssCargoToastAt>1400){ssCargoToastAt=performance.now();ssMineNotice(ssCargoMissingMessage(orig,1+bonus),true);flash(ssCargoMissingMessage(orig,1+bonus));}
-   return 0;
+   meshBlockedTile={x:tx,y:ty,orig,need:1+bonus};
+   return -1;
   }
  }
  return miningRate(t)*pickaxeTrace.multiplier(tx,ty,t)/tileHP(t);
 }
+let meshBlockedTile=null;
 function meshKeepUnderFeet(x,y){return Math.abs(x-p.x)<=PLAYER_HALF_WIDTH+.3&&y>=p.y-.2&&y<=p.y+.8;}
 function meshSettleBreaks(tiles,ax,ay,tool){
  const broke=[];
@@ -314,7 +375,7 @@ function meshSettleBreaks(tiles,ax,ay,tool){
   let ok=false;try{ok=breakBlock(b.tx,b.ty,b.t,tool==='hammer'&&n>0);}finally{meshBreakingKey=null;}
   if(ok){n++;meshStats.breaks++;}
  }
- if(n){const f=broke[0];meshStats.slivers+=meshCore.cleanupSlivers(f.tx-2,f.ty-2,f.tx+3,f.ty+3,10,meshKeepUnderFeet);}
+ if(n){const f=broke[0];meshStats.slivers+=meshCore.cleanupSlivers(f.tx-2,f.ty-2,f.tx+3,f.ty+3,10,meshKeepUnderFeet);meshLedgerAbsorb(f.tx,f.ty);}
  return n;
 }
 function meshApply(aim,amount){
@@ -330,11 +391,18 @@ function meshApply(aim,amount){
  // the pad has to open a shaft as wide as the miner, so a pad-driven drill bites wider than an aimed one
  const R=aim.source==='pad'&&tool==='drill'?Math.max(spec.R,MESH_PAD_DRILL_R):spec.R;
  const gain=aim.source==='pad'&&tool==='drill'?spec.gain*MESH_PAD_DRILL_GAIN:spec.gain;
+ meshBlockedTile=null;
  const res=meshCore.carve({ax,ay,bx,by,R,inner,amount:amount*gain,factorOf:meshFactor});
  meshStats.lastAim={x:aim.x,y:aim.y,source:aim.source,tool,changed:res.changed};
+ const tx=Math.floor(aim.x),ty=Math.floor(aim.y);
+ // full cargo: say so when the tool is on the ore itself, or when nothing else gave way
+ if(meshBlockedTile&&(!res.changed||(meshBlockedTile.x===tx&&meshBlockedTile.y===ty))&&performance.now()-ssCargoToastAt>1400){
+  const b=meshBlockedTile;ssCargoToastAt=performance.now();ssMineNotice(ssCargoMissingMessage(b.orig,b.need),true);flash(ssCargoMissingMessage(b.orig,b.need));
+ }
  if(!res.changed)return false;
  meshStats.carves++;meshSaveDirty=true;rangeHintTime=MINING_RANGE_HINT_TTL;
- const tx=Math.floor(aim.x),ty=Math.floor(aim.y),t=tile(tx,ty)||meshHostRock(tx,ty)||'stone';
+ meshLedgerAbsorb(tx,ty);
+ const t=tile(tx,ty)||meshHostRock(tx,ty)||'stone';
  const dmg=meshCore.damage(aim.x,aim.y)/255;
  meshCrack={stage:meshCore.sample(aim.x,aim.y)>=128?(dmg>.36?3:dmg>.2?2:dmg>.05?1:0):0,at:performance.now()};
  const broke=meshSettleBreaks(res.tiles,aim.x,aim.y,tool);
@@ -359,10 +427,18 @@ function meshMineHold(dt){
  if(!drill)p16ResetDrillMotion(true);
  if((rope.active||ssM16TransitionLocked)&&(game.tool==='hammer'||game.tool==='drill')){if(drill)p16DrillIdle(dt);meshStroke=null;return;}
  const aim=meshAim();
- if(!aim||!aim.valid){if(drill)p16DrillIdle(dt);meshStroke=null;if(aim)meshAimNotice(aim,false);return;}
- balanceStats().miningSeconds+=dt;
- const boost=drill?p16DrillWork(dt,p16DrillDirection({x:Math.floor(aim.x),y:Math.floor(aim.y)})):1;
- meshApply(aim,dt*boost);
+ if(!aim||!aim.valid){if(drill)p16DrillIdle(dt);meshStroke=null;meshDrillRest=0;if(aim)meshAimNotice(aim,false);return;}
+ const padDrill=drill&&aim.source==='pad';
+ let work=dt;
+ if(padDrill&&meshDrillRest>0){ // the bit turns free for a moment after tiles gave way
+  const rest=Math.min(dt,meshDrillRest);meshDrillRest-=rest;work=dt-rest;p16DrillIdle(rest);
+  if(work<1e-6)return;
+ }else if(!padDrill)meshDrillRest=0;
+ balanceStats().miningSeconds+=work;
+ const boost=drill?p16DrillWork(work,p16DrillDirection({x:Math.floor(aim.x),y:Math.floor(aim.y)})):1;
+ const before=meshStats.breaks;
+ meshApply(aim,work*boost);
+ if(padDrill)meshDrillRest+=MESH_PAD_DRILL_REST*(meshStats.breaks-before);
 }
 function meshTap(){
  const aim=meshAim();if(!aim)return;
@@ -374,6 +450,7 @@ function meshBeforeTile(x,y){if(meshOn())meshCore.beforeTileChange(x,y);}
 function meshAfterTile(x,y,t,old){
  if(!meshOn())return;
  const filled=!!t&&MESH_KINDS.has(t);
+ if(t!==old)meshLedger.release(y*WW+x); // breakBlock, if this is one, closes the account right after
  meshCore.afterTileChange(x,y,filled);meshSaveDirty=true;
  for(let cj=Math.floor((y-2)/meshCore.CH);cj<=Math.floor((y+2)/meshCore.CH);cj++)for(let ci=Math.floor((x-2)/meshCore.CH);ci<=Math.floor((x+2)/meshCore.CH);ci++){
   const pic=meshPictures.get(cj*meshCore.CX+ci);if(pic)pic.rockStale=true;
@@ -381,6 +458,7 @@ function meshAfterTile(x,y,t,old){
  if(!t&&old&&MESH_KINDS.has(old)&&meshBreakingKey!==key(x,y)&&meshCore.tileFrac(x,y)>=.3){
   meshCore.carve({ax:x+.5,ay:y+.5,R:.78,inner:.5,force:true,factorOf:(tx,ty)=>(tx===x&&ty===y)||!tile(tx,ty)?1:0});
  }
+ meshLedgerAbsorb(x,y);
 }
 function meshTexels(kind,v){
  const k=kind+v;let px=meshTexelCache.get(k);
@@ -651,6 +729,8 @@ window.__sandstarMesh={
  aim:()=>meshOn()?meshAim():null,
  toScreen:(x,y)=>({x:x*T-camera.x,y:y*T-camera.y}),
  wire:on=>{meshWire=!!on;return meshWire;},
+ ledger:()=>{if(!meshOn())return null;const a={};for(const k of meshLedger.kinds())a[k]=meshLedger.account(k);
+  return {unit:meshLedger.UNIT,accounts:a,open:meshLedger.openCount(),openUnits:meshLedger.openTotal(),log:meshLedger.log(),saved:game.meshLedgerV1?JSON.stringify(game.meshLedgerV1).length:0};},
  rope:{path:(x,y0,y1)=>meshOn()?meshRopePath(x,y0,y1):null,sight:(x,y)=>meshOn()?meshRopeSight(x,y):null,support:a=>meshOn()?meshRopeSupport(a):null,holds:a=>meshOn()?meshRopeHolds({...a}):null},
  setEnabled:on=>{meshEnabled=!!on;return meshEnabled;},
 };

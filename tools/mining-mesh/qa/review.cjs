@@ -1,6 +1,6 @@
 // Re-review checks for the continuous mine terrain (seed 123456, X46 as the reference spot).
 //   node tools/mining-mesh/qa/review.cjs <baseline-url> <mesh-url> <outdir> [sections] [previous-mesh-url]
-// Sections: strata, fog, dig, heat, rope, save, cargo, mobile, perf. Local preview only.
+// Sections: strata, fog, dig, heat, rope, save, cargo, ledger, mobile, perf. Local preview only.
 // The checks that need the game's own state use the test-only probe of lib.cjs (the build is
 // not changed); every "real controls" step goes through mouse, keyboard or touch events.
 const fs = require('fs');
@@ -173,8 +173,8 @@ const SECTIONS = {
   // Request 3: drill spin and heat against effective contact time
   async heat(browser) {
     const HOOK = `(()=>{window.__heat={on:false,t0:0,work:0,idle:0,log:[]};const w=p16DrillWork,i=p16DrillIdle,h=window.__heat;
-      p16DrillWork=function(dt,dir){const r=w(dt,dir);if(h.on){h.work+=dt;h.log.push([performance.now()-h.t0,h.work,h.idle,p16DrillMotion.spin,p16DrillMotion.heat,1]);}return r};
-      p16DrillIdle=function(dt){const r=i(dt);if(h.on){h.idle+=dt;h.log.push([performance.now()-h.t0,h.work,h.idle,p16DrillMotion.spin,p16DrillMotion.heat,0]);}return r};
+      p16DrillWork=function(dt,dir){const r=w(dt,dir);if(h.on){h.work+=dt;h.log.push([performance.now()-h.t0,h.work,h.idle,p16DrillMotion.spin,p16DrillMotion.heat,1,game.mined]);}return r};
+      p16DrillIdle=function(dt){const r=i(dt);if(h.on){h.idle+=dt;h.log.push([performance.now()-h.t0,h.work,h.idle,p16DrillMotion.spin,p16DrillMotion.heat,0,game.mined]);}return r};
       const rule=P16_DRILL_MOTORS[p16DrillRank()];return {ramp:rule.ramp,heatGain:rule.heatGain*p16a2BitHeatGain(),speed:rule.speed}})()`;
     const START = `(()=>{const h=window.__heat;p16DrillMotion.spin=0;p16DrillMotion.heat=0;p16DrillMotion.overheated=false;h.work=0;h.idle=0;h.log=[];h.t0=performance.now();h.on=true})()`;
     const digest = log => {
@@ -186,7 +186,7 @@ const SECTIONS = {
       return { heatPerContactS: dHeat / dWorkH, spinPerContactS: dSpin / dWorkS, spin20: first ? { input: first[0] / 1000, contact: first[1], idle: first[2] } : null,
         at05: atWork(.5) ? { input: atWork(.5)[0] / 1000, heat: atWork(.5)[4], spin: atWork(.5)[3], idle: atWork(.5)[2] } : null,
         at10: atWork(1) ? { input: atWork(1)[0] / 1000, heat: atWork(1)[4], spin: atWork(1)[3], idle: atWork(1)[2] } : null,
-        total: last ? { input: last[0] / 1000, contact: last[1], idle: last[2], heat: last[4], spin: last[3] } : null };
+        total: last ? { input: last[0] / 1000, contact: last[1], idle: last[2], heat: last[4], spin: last[3], tiles: last[6] - log[0][6] } : null };
     };
     const r = await both(browser, 'pc', async (s, label) => {
       const page = s.page, o = {};
@@ -216,6 +216,12 @@ const SECTIONS = {
       note('heat', `${k}: state at 0.5 s and 1.0 s of contact`, `tile build ${f(x.at05)} · ${f(x.at10)}; mesh ${f(y.at05)} · ${f(y.at10)}`);
       note('heat', `${k}: 3 s of input splits into contact and idle, and where heat and spin end`, `tile build ${f(x.total)}, mesh ${f(y.total)}`);
     }
+    // decision 1: on the pad, straight down, the bit rests as much as it does in the tile build
+    const share = t => t.contact / (t.contact + t.idle), bp = b.pad.total, mp = m.pad.total;
+    check('heat', 'pad down: the share of the input time the bit is on rock matches the tile build', Math.abs(share(mp) - share(bp)) <= .05, `tile build ${r2(share(bp) * 100)}% (contact ${r2(bp.contact)} s, idle ${r2(bp.idle)} s), mesh ${r2(share(mp) * 100)}% (contact ${r2(mp.contact)} s, idle ${r2(mp.idle)} s)`);
+    check('heat', 'pad down: heat after 3 s of input is at the tile-build level', Math.abs(mp.heat - bp.heat) <= 4, `tile build ${r2(bp.heat)}, mesh ${r2(mp.heat)}`);
+    check('heat', 'pad down: the same number of tiles is dug in those 3 s', Math.abs(mp.tiles - bp.tiles) <= 1, `tile build ${bp.tiles} tiles, mesh ${mp.tiles} tiles`);
+    note('heat', 'pad sideways from a standing spot', `tile build digs ${b.side.total.tiles} tile(s) and then has nothing in reach (contact ${r2(b.side.total.contact)} s); the mesh pad reaches ${m.side.total.tiles} tile(s) (contact ${r2(m.side.total.contact)} s); both end cold`);
     check('heat', 'no page errors', b.problems.length === 0 && m.problems.length === 0, j(m.problems.slice(0, 3)));
   },
 
@@ -290,27 +296,71 @@ const SECTIONS = {
       check('rope', 'real controls: the climb reaches the rope end without entering rock', top.y <= anchor.targetY + .4 && !(await page.evaluate(() => { const g = window.__sandstarDebug.get(); return window.__sandstarDebug.collides(g.x, g.y); })) && (await ab()).active, `feet Y${r2(top.y)} (rope end Y${r2(anchor.targetY)})`);
       await page.screenshot({ path: path.join(out, 'rope-real-1-attached.png') });
       // frame-by-frame record of rope state and contact support
-      await lib.run(page, `(()=>{window.__rope=[];const f=()=>{const a=rope.active&&rope.anchor;window.__rope.push([rope.active?1:0,a?meshRopeSupport(a).hits:-1]);requestAnimationFrame(f)};requestAnimationFrame(f)})()`);
-      // partial removal away from the contact
-      const far = { x: anchor.x + .5 - (anchor.faceX - (anchor.x + .5)) * .8, y: anchor.y + .5 - (anchor.faceY - (anchor.y + .5)) * .8 };
+      await lib.run(page, `(()=>{window.__rope=[];const A=${j(anchor)};const f=()=>{window.__rope.push([rope.active?1:0,meshRopeSupport(A).hits,tile(A.x,A.y)?1:0]);requestAnimationFrame(f)};requestAnimationFrame(f)})()`);
+      // rock removed next to the anchor tile, on the side away from the contact: the tile stands, the rope holds
+      // a spot in reach, just outside the anchor tile and at least .95 from the contact (the pickaxe cuts .72 wide)
+      const far = await page.evaluate(a => { const g = window.__sandstarDebug.get(), hx = g.x, hy = g.y - .5; let best = null;
+        for (let y = a.y - 1; y <= a.y + 2; y += .05) for (let x = a.x - 1; x <= a.x + 2; x += .05) {
+          if (Math.floor(x) === a.x && Math.floor(y) === a.y) continue;
+          const out = Math.hypot(Math.max(a.x - x, 0, x - a.x - 1), Math.max(a.y - y, 0, y - a.y - 1)), dc = Math.hypot(x - a.faceX, y - a.faceY);
+          if (out > .3 || out < .04 || dc < .95 || Math.hypot(x - hx, y - hy) > 1.85 || !window.__sandstarMesh.solid(x, y)) continue;
+          if (!best || dc > best.dc) best = { x, y, dc }; }
+        return best; }, anchor);
       const f0 = await page.evaluate(a => window.__sandstarMesh.frac(a.x, a.y), anchor);
-      await holdAt(page, Math.max(anchor.x + .15, Math.min(anchor.x + .85, far.x)), Math.max(anchor.y + .15, Math.min(anchor.y + .85, far.y)), 1500, async () => (await page.evaluate(a => window.__sandstarMesh.frac(a.x, a.y), anchor)) < .8);
+      if (far) await holdAt(page, far.x, far.y, 1500, async () => (await page.evaluate(a => window.__sandstarMesh.frac(a.x, a.y), anchor)) < .9);
       const f1 = await page.evaluate(a => window.__sandstarMesh.frac(a.x, a.y), anchor), mid = await ab(), sup1 = mid.active ? await page.evaluate(a => window.__sandstarMesh.rope.support(a), mid.anchor) : { hits: -1, n: 113 };
       const tileMid = await lib.run(page, `tile(${anchor.x},${anchor.y})`);
       await page.screenshot({ path: path.join(out, 'rope-real-2-partly-dug.png') });
-      check('rope', 'real controls: digging the anchor rock away from the contact keeps the rope', mid.active && sup1.hits > 0, `rock in the anchor cell ${r2(f0 * 100)}% -> ${r2(f1 * 100)}% (${f1 < f0 ? 'rock removed' : 'out of reach, nothing removed'}; the tile itself is ${tileMid ? 'still there' : 'already collected, the rope hangs on the rock that is left'}), contact rock ${sup1.hits}/${sup1.n}, rope on ${mid.active}`);
+      check('rope', 'real controls: digging beside the anchor tile, away from the contact, keeps the rope while the tile stands', !!far && !!tileMid && mid.active && sup1.hits > 0 && f1 < f0, far ? `dug at (${r2(far.x)}, ${r2(far.y)}); anchor tile ${tileMid}, rock in it ${r2(f0 * 100)}% -> ${r2(f1 * 100)}%, contact rock ${sup1.hits}/${sup1.n}, rope on ${mid.active}` : 'no spot in reach');
       // dig at the contact until the rope lets go
       const y0 = (await get(page)).y;
       const released = await holdAt(page, anchor.faceX + (anchor.x + .5 - anchor.faceX) * .12, anchor.faceY + (anchor.y + .5 - anchor.faceY) * .12, 12000, async () => !(await ab()).active);
       const toast = await page.evaluate(() => document.getElementById('toast').textContent);
       await page.waitForTimeout(1500);
       await page.screenshot({ path: path.join(out, 'rope-real-3-released.png') });
-      const rec = await page.evaluate(() => window.__rope), firstOff = rec.findIndex(e => e[0] === 0), unsupported = rec.filter(e => e[0] === 1 && e[1] === 0).length;
-      const lastOn = firstOff > 0 ? rec[firstOff - 1] : null, end = await get(page), inside = await page.evaluate(() => { const g = window.__sandstarDebug.get(); return window.__sandstarDebug.collides(g.x, g.y); });
-      check('rope', 'real controls: digging at the contact releases the rope as soon as the contact rock is gone', released !== null && /로프가 풀렸어요/.test(toast) && unsupported <= 1, `released after ${released} ms of digging; frames with the rope on and no contact rock: ${unsupported}; last frame before release had ${lastOn ? lastOn[1] : '?'} of 113 samples; notice "${toast}"`);
+      const rec = await page.evaluate(() => window.__rope), firstOff = rec.findIndex(e => e[0] === 0), unsupported = rec.filter(e => e[0] === 1 && (e[1] === 0 || e[2] === 0)).length;
+      const lastOn = firstOff > 0 ? rec[firstOff - 1] : null, offAt = firstOff >= 0 ? rec[firstOff] : null, end = await get(page), inside = await page.evaluate(() => { const g = window.__sandstarDebug.get(); return window.__sandstarDebug.collides(g.x, g.y); });
+      check('rope', 'real controls: digging at the contact releases the rope as soon as the contact rock is gone', released !== null && /로프가 풀렸어요/.test(toast) && unsupported <= 1 && !!offAt && (offAt[1] === 0 || offAt[2] === 0), `released after ${released} ms of digging; frames with the rope on and no contact rock or no anchor tile: ${unsupported}; last frame with the rope on had ${lastOn ? lastOn[1] : '?'} of 113 samples; first frame with the rope off: contact rock ${offAt ? offAt[1] : '?'}/113, anchor tile ${offAt && offAt[2] ? 'standing' : 'collected'}; notice "${toast}"`);
       check('rope', 'real controls: after the release the miner drops to the floor, not hanging and not inside rock', end.y > y0 + .5 && !inside, `feet Y${r2(y0)} -> Y${r2(end.y)}, inside rock ${inside}`);
       check('rope', 'real controls: no page errors', g.problems.length === 0, j(g.problems.slice(0, 3)));
     } finally { await g.context.close(); }
+
+    // 5. decision 3, real controls: the anchor tile is collected while rock is left at the contact -> the rope lets go
+    const h = await fresh(browser, meshUrl, 'pc');
+    try {
+      const page = h.page, ab = () => page.evaluate(() => window.__sandstarRopeAB.get().rope);
+      await teleport(page, 46.5, 78);
+      const c = await padCentre(page);
+      await page.mouse.move(c.x, c.y + c.h * .3); await page.mouse.down();
+      await page.waitForFunction(() => window.__sandstarDebug.get().y >= 84.8, null, { timeout: 25000 });
+      await page.mouse.up(); await page.waitForTimeout(700);
+      const aim = await page.evaluate(() => window.__sandstarRopeAB.screen()), box = await page.locator('#world').boundingBox();
+      await page.mouse.click(box.x + aim.x, box.y + aim.y - 65, { button: 'right' });
+      await page.waitForFunction(() => window.__sandstarRopeAB.get().rope.active === true, null, { timeout: 6000 });
+      const anchor = (await ab()).anchor;
+      await page.keyboard.down('w');
+      await page.waitForFunction(t => window.__sandstarDebug.get().y <= t + .35, anchor.targetY, { timeout: 15000 }).catch(() => {});
+      await page.keyboard.up('w'); await page.waitForTimeout(500);
+      const y0 = (await get(page)).y, kind = await lib.run(page, `tile(${anchor.x},${anchor.y})`);
+      await lib.run(page, `(()=>{window.__rope=[];const A=${j(anchor)};const f=()=>{window.__rope.push([rope.active?1:0,meshRopeSupport(A).hits,tile(A.x,A.y)?1:0]);requestAnimationFrame(f)};requestAnimationFrame(f)})()`);
+      // dig the anchor tile on the side away from the contact until the tile itself is collected
+      const far = { x: Math.max(anchor.x + .15, Math.min(anchor.x + .85, anchor.x + .5 - (anchor.faceX - (anchor.x + .5)) * .8)), y: Math.max(anchor.y + .15, Math.min(anchor.y + .85, anchor.y + .5 - (anchor.faceY - (anchor.y + .5)) * .8)) };
+      const gone = await holdAt(page, far.x, far.y, 8000, async () => !(await lib.run(page, `tile(${anchor.x},${anchor.y})`)));
+      await page.waitForTimeout(250);
+      const toast = await page.evaluate(() => document.getElementById('toast').textContent), after = await ab();
+      const rec = await page.evaluate(() => window.__rope), onWithoutTile = rec.filter(e => e[0] === 1 && e[2] === 0).length, lastOn = rec.filter(e => e[0] === 1).pop();
+      const left = await page.evaluate(a => ({ frac: window.__sandstarMesh.frac(a.x, a.y), contact: window.__sandstarMesh.rope.support(a) }), anchor);
+      await page.waitForTimeout(1300);
+      await page.screenshot({ path: path.join(out, 'rope-real-4-anchor-tile-collected.png') });
+      const end = await get(page), inside = await page.evaluate(() => { const g = window.__sandstarDebug.get(); return window.__sandstarDebug.collides(g.x, g.y); });
+      check('rope', 'real controls: collecting the anchor tile releases the rope although rock is left at the contact', gone !== null && after.active === false && onWithoutTile <= 1 && left.contact.hits > 0 && /로프가 풀렸어요/.test(toast),
+        `anchor tile X${anchor.x} Y${anchor.y} (${kind}) collected after ${gone} ms of digging at (${r2(far.x)}, ${r2(far.y)}); rock left in its cell ${r2(left.frac * 100)}%, at the contact ${left.contact.hits}/${left.contact.n}; frames with the rope on and the tile gone: ${onWithoutTile}; last frame with the rope on had contact rock ${lastOn ? lastOn[1] : '?'}/113; notice "${toast}"`);
+      check('rope', 'real controls: after that release the miner drops, not hanging on the rubble and not inside rock', end.y > y0 + .5 && !inside, `feet Y${r2(y0)} -> Y${r2(end.y)}, inside rock ${inside}`);
+      // the rubble takes no new rope: a fresh shot from below must pick another tile
+      const again = await lib.run(page, `(()=>{const a=meshFindRopeAnchor(true);return a?{x:a.x,y:a.y,tile:tile(a.x,a.y)}:null})()`);
+      check('rope', 'the rubble of the collected tile takes no new rope', !again || ((again.x !== anchor.x || again.y !== anchor.y) && !!again.tile), again ? `next anchor: tile X${again.x} Y${again.y} (${again.tile})` : 'no anchor from here');
+      check('rope', 'real controls (anchor tile collected): no page errors', h.problems.length === 0, j(h.problems.slice(0, 3)));
+    } finally { await h.context.close(); }
   },
 
   // Request 5: separate lab key, failure and recovery, the forced-size problem of the previous build
@@ -412,15 +462,20 @@ const SECTIONS = {
       const s = await fresh(browser, url, 'pc');
       try {
         const page = s.page, o = {};
-        const read = () => lib.run(page, `({copper:game.inv.copper||0,dirt:game.inv.dirt||0,tile:tile(61,78),load:ssCargoLoad(),max:SS_CARGO_MAX,can:ssCargoCanCollect('copper',1),frac:typeof meshCore!=='undefined'&&meshCore?meshCore.tileFrac(61,78):null,mined:game.mined})`);
+        // sig: the 25 density vertices of the tile; px: its 16 x 16 texels in the terrain picture
+        const read = () => lib.run(page, `(()=>{const M=typeof meshCore!=='undefined'&&meshCore?meshCore:null,v=[];let px=null;
+          if(M){for(let b=0;b<=4;b++)for(let a=0;a<=4;a++)v.push(M.sample(61+a/4,78+b/4));const pic=meshPictures.get(9*M.CX+7);px=pic&&!pic.dirty?Array.from(pic.ctx.getImageData(80,96,16,16).data).join():null;}
+          return {copper:game.inv.copper||0,dirt:game.inv.dirt||0,tile:tile(61,78),left:tile(60,78),below:tile(61,79),load:ssCargoLoad(),max:SS_CARGO_MAX,can:ssCargoCanCollect('copper',1),frac:M?M.tileFrac(61,78):null,sig:v.join(),px,mined:game.mined,toast:$('toast').textContent}})()`);
         await teleport(page, 60.5, 78);
         await lib.run(page, `(()=>{setTile(61,78,'copper');const need=Math.ceil((SS_CARGO_MAX-ssCargoLoad())/SS_CARGO_WEIGHTS.orecoal);game.inv.orecoal=(game.inv.orecoal||0)+need;game.cargoTrial.carried.orecoal=(game.cargoTrial.carried.orecoal||0)+need;window.__fill=need})()`);
         await page.waitForTimeout(300);
         o.start = await read();
         await holdAt(page, 61.5, 78.5, 2500);
         o.direct = await read();
-        // erode the shared edges: the dirt neighbour and the corner between them
-        await holdAt(page, 62.5, 78.5, 1800); await holdAt(page, 62.02, 78.98, 1500); await holdAt(page, 61.5, 78.05, 1200);
+        // dig its neighbours away (the tile under the miner, then the one below the copper), then work on the freed edges and the corner
+        await holdAt(page, 60.5, 78.5, 4000, async () => !(await read()).left); await page.waitForTimeout(500);
+        await holdAt(page, 61.5, 79.5, 6000, async () => !(await read()).below);
+        await holdAt(page, 61.03, 78.5, 1200); await holdAt(page, 61.5, 78.97, 1200); await holdAt(page, 61.03, 78.97, 1000); await holdAt(page, 61.5, 78.03, 1000);
         o.eroded = await read();
         await page.screenshot({ path: path.join(out, `cargo-full-${label}.png`) });
         await page.evaluate(() => window.__sandstarDebug.save()); await page.waitForTimeout(200);
@@ -444,11 +499,111 @@ const SECTIONS = {
     }
     const b = r.base, m = r.mesh;
     check('cargo', 'full cargo: hitting the copper tile pays nothing and the tile stays', m.start.can === false && m.direct.copper === m.start.copper && m.direct.tile === 'copper' && b.direct.copper === b.start.copper && b.direct.tile === 'copper', `load ${r2(m.start.load)}/${m.start.max} kg; mesh copper ${m.start.copper} -> ${m.direct.copper}, tile left ${r2(m.direct.frac * 100)}%`);
-    check('cargo', 'full cargo: eroding the shared edges from the neighbours cannot break the blocked tile', m.eroded.tile === 'copper' && m.eroded.copper === m.start.copper && m.eroded.frac >= .5, `tile left ${r2(m.start.frac * 100)}% -> ${r2(m.eroded.frac * 100)}% (the edge vertices are shared with the neighbours; the inside of a blocked tile cannot be cut, floor 56.25%)`);
+    // decision 4: nothing of a blocked tile is seen to wear away
+    check('cargo', 'full cargo: 2.5 s of direct hits leave the blocked tile exactly as it was (rock, every density vertex, every texel of its picture)', m.direct.frac === m.start.frac && m.direct.sig === m.start.sig && m.start.px !== null && m.direct.px === m.start.px && /화물/.test(m.direct.toast), `rock ${r2(m.start.frac * 100)}% -> ${r2(m.direct.frac * 100)}%; 25 vertices identical ${m.direct.sig === m.start.sig}; 256 texels identical ${m.direct.px === m.start.px}; notice "${m.direct.toast}"`);
+    check('cargo', 'full cargo: digging the neighbours away and working on the freed edges and corner does not cut the blocked tile', m.eroded.tile === 'copper' && m.eroded.copper === m.start.copper && m.eroded.frac === m.start.frac && m.eroded.sig === m.start.sig && !m.eroded.left && !m.eroded.below, `rock ${r2(m.start.frac * 100)}% -> ${r2(m.eroded.frac * 100)}%; 25 vertices identical ${m.eroded.sig === m.start.sig}; neighbour on the left collected (${!m.eroded.left}), neighbour below collected (${!m.eroded.below}), load ${r2(m.eroded.load)}/${m.eroded.max} kg`);
     check('cargo', 'save and reload with the eroded tile: tile, remaining rock, cargo and counts are the same', m.reloaded.tile === 'copper' && Math.abs(m.reloaded.frac - m.eroded.frac) < 1e-9 && m.reloaded.copper === m.eroded.copper && m.reloaded.mined === m.eroded.mined && Math.abs(m.reloaded.load - m.eroded.load) < 1e-6 && m.afterReloadHit.copper === m.eroded.copper && m.afterReloadHit.tile === 'copper', `after reload: tile ${m.reloaded.tile}, ${r2(m.reloaded.frac * 100)}% left, load ${r2(m.reloaded.load)} kg, copper ${m.reloaded.copper}`);
     check('cargo', 'after unloading the tile pays exactly once, the same amount as in the tile build', m.payMs !== null && b.payMs !== null && m.paid.copper - m.unloaded.copper === b.paid.copper - b.unloaded.copper && m.paid.copper - m.unloaded.copper >= 1 && m.paid.tile === null, `tile build +${b.paid.copper - b.unloaded.copper} copper in ${b.payMs} ms, mesh +${m.paid.copper - m.unloaded.copper} copper in ${m.payMs} ms`);
     check('cargo', 'digging on at the same spot pays nothing more', m.again.copper === m.paid.copper && b.again.copper === b.paid.copper, `mesh copper ${m.paid.copper} -> ${m.again.copper}`);
     check('cargo', 'no page errors', b.problems.length === 0 && m.problems.length === 0, j(m.problems.slice(0, 3)));
+  },
+
+  // decision 2: materials are paid by volume through a ledger kept apart from the terrain
+  async ledger(browser) {
+    const LEDGER = `(()=>{const a={};let r=0,paid=0,due=0;for(const k of meshLedger.kinds()){a[k]=meshLedger.account(k);r+=a[k].r;paid+=a[k].p;due+=a[k].due;}
+      const inv={};let items=0;for(const [k,n] of Object.entries(game.inv))if(n){inv[k]=n;items+=n;}
+      return {a,r,paid,due,open:meshLedger.openCount(),openQ:meshLedger.openTotal(),log:meshLedger.log(),inv,items,mined:game.mined,load:ssCargoLoad(),max:SS_CARGO_MAX,id:meshId}})()`;
+    const sound = L => Object.values(L.a).every(v => Number.isInteger(v.r) && v.due === 0 && v.p === Math.floor(v.r / 64) + v.x);
+    const s = await fresh(browser, meshUrl, 'pc');
+    try {
+      const page = s.page, read = () => lib.run(page, LEDGER);
+      // 1. real controls: a pad-dug shaft
+      await teleport(page, 46.5, 78);
+      const L0 = await read(), c = await padCentre(page);
+      await page.mouse.move(c.x, c.y + c.h * .3); await page.mouse.down(); await page.waitForTimeout(3500); await page.mouse.up(); await page.waitForTimeout(400);
+      const L1 = await read(), tiles1 = L1.mined - L0.mined;
+      check('ledger', 'pad-dug shaft: every collected tile is credited one whole unit (64), rock shaved off standing tiles on top of that', tiles1 >= 5 && L1.r - L0.r === 64 * tiles1 + (L1.openQ - L0.openQ), `${tiles1} tiles collected; credited ${L1.r - L0.r} = 64 x ${tiles1} + ${L1.openQ - L0.openQ} from ${L1.open} standing tiles`);
+      check('ledger', 'pad-dug shaft: items in the bag are exactly the items the ledger paid, per material floor(credited / 64)', sound(L1) && L1.items - L0.items === L1.paid - L0.paid, `bag +${L1.items - L0.items}, ledger paid +${L1.paid - L0.paid}; accounts ${j(L1.a)}`);
+      note('ledger', 'what volume payment changes against the tile build', `the tile build pays ${tiles1} items for these ${tiles1} tiles; here ${L1.items - L0.items} were paid, because ${L1.openQ - L0.openQ} units shaved off the shaft walls count too. Each wall tile keeps that as credit and pays only the rest when it is collected, so one tile never pays more than one item in total`);
+      // 2. volume from several standing tiles adds up to an item before any tile is collected (state-level cuts)
+      const spot = await page.evaluate(() => { const d = window.__sandstarDebug; for (let y = 90; y < 130; y++) for (let x = 100; x < 140; x++) { let ok = true; for (let b = -1; b <= 1 && ok; b++) for (let a = -1; a <= 9; a++) if (d.tile(x + a, y + b) !== 'stone') { ok = false; break; } if (ok) return { x, y }; } return null; });
+      await teleport(page, spot.x + .5, spot.y - 3);
+      // cuts on the corners shared by four stone tiles: a little of each, none of them close to giving way
+      const pool = await lib.run(page, `(()=>{${CUT}const X=${spot.x},Y=${spot.y},m0=game.mined,s0=game.inv.stone||0,r0=meshLedger.account('stone').r;const steps=[];
+        for(const k of [1,3,5]){const four=()=>Math.min(meshCore.tileFrac(X+k-1,Y-1),meshCore.tileFrac(X+k,Y-1),meshCore.tileFrac(X+k-1,Y),meshCore.tileFrac(X+k,Y));
+          let n=0;while(four()>.8&&n<200){cut(X+k,Y,1);n++;}
+          steps.push({corner:X+k,left:four(),stone:(game.inv.stone||0)-s0,credited:meshLedger.account('stone').r-r0,collected:game.mined-m0});}
+        let standing=true;for(let a=0;a<=5;a++)for(const b of [-1,0])if(tile(X+a,Y+b)!=='stone')standing=false;
+        return {steps,standing}})()`);
+      const lastStep = pool.steps[pool.steps.length - 1];
+      check('ledger', 'partly dug tiles: their removed volume adds up to items while every tile still stands', pool.standing && lastStep.stone >= 1 && lastStep.stone === Math.floor((L1.a.stone.r % 64 + lastStep.credited) / 64) && lastStep.collected === 0, pool.steps.map(e => `corner X${e.corner}: least rock left in its four tiles ${r2(e.left * 100)}%, credited ${e.credited} in all, stone +${e.stone}`).join(' · ') + `; tiles collected ${lastStep.collected}`);
+      // 3. those tiles are then collected: each one adds only what it had left
+      const L2 = await read();
+      const fin = await lib.run(page, `(()=>{${CUT}const X=${spot.x},Y=${spot.y},out=[];
+        for(const k of [0,2]){const q=meshLedger.openQ(Y*WW+X+k),r0=meshLedger.account('stone').r,o0=meshLedger.openTotal();let n=0;while(tile(X+k,Y)&&n<600){cut(X+k+.5,Y+.5,1);n++;}
+          out.push({tile:X+k,had:q,added:meshLedger.account('stone').r-r0,elsewhere:meshLedger.openTotal()-o0+q,gone:!tile(X+k,Y)});}
+        const r1=meshLedger.account('stone').r,o1=meshLedger.openTotal(),f1=meshCore.tileFrac(X,Y);cut(X+.5,Y+.5,60);cut(X+.3,Y+.7,60);
+        return {out,rubble:meshLedger.account('stone').r-r1,toNeighbours:meshLedger.openTotal()-o1,own:meshLedger.openQ(Y*WW+X),rubbleWas:f1,rubbleLeft:meshCore.tileFrac(X,Y)}})()`);
+      const L3 = await read();
+      check('ledger', 'collecting a partly paid tile credits only the rest of its unit (no second payment for the same rock)', fin.out.every(e => e.gone && e.had > 0 && e.added === 64 - e.had + e.elsewhere) && sound(L3) && L3.r - L2.r === 64 * (L3.mined - L2.mined) + (L3.openQ - L2.openQ), fin.out.map(e => `X${e.tile}: ${e.had} credited before, ${e.added - e.elsewhere} more at collection (${e.elsewhere} went to its neighbours)`).join(' · ') + `; bag stone ${L2.inv.stone} -> ${L3.inv.stone}`);
+      check('ledger', 'rubble left in the cell of a collected tile pays nothing', fin.rubbleLeft < fin.rubbleWas && fin.own === 0 && fin.rubble === fin.toNeighbours, `rubble in the collected cell ${r2(fin.rubbleWas * 100)}% -> ${r2(fin.rubbleLeft * 100)}%: credited to that cell 0; the ${fin.rubble} units credited meanwhile were all cut off standing neighbours`);
+      // 4. save and reload: accounts, open credits and history come back, bound to the same surface
+      await page.evaluate(() => window.__sandstarDebug.save()); await page.waitForTimeout(200);
+      const stored = await page.evaluate(k => { const g = JSON.parse(localStorage.getItem(k)); return { ledger: g.meshLedgerV1, surface: g.meshMineV1.id, chars: JSON.stringify(g.meshLedgerV1).length, official: Object.keys(localStorage).includes('sandstar-p1-world-v1:official-m25d') }; }, LAB_KEY);
+      await page.reload({ waitUntil: 'load' }); await page.waitForFunction(() => !!window.__sandstarTitleP0);
+      await lib.continueWorld(page);
+      if ((await page.evaluate(() => window.__sandstarM1.state().region)) !== 'mine') await lib.enterMine(page, false);
+      await teleport(page, spot.x + .5, spot.y - 3);
+      const L4 = await read();
+      check('ledger', 'save and reload: the ledger comes back as it was and belongs to the same surface', stored.ledger && stored.ledger.id === stored.surface && !stored.official && j(L4.a) === j(L3.a) && L4.openQ === L3.openQ && L4.open === L3.open && j(L4.log) === j(L3.log) && j(L4.inv) === j(L3.inv), `ledger field ${stored.chars} chars, ${L4.open} standing tiles with credit (${L4.openQ} units), ${L4.log.length} history lines; lab key only`);
+      const more = await lib.run(page, `(()=>{${CUT}const X=${spot.x},Y=${spot.y},q=meshLedger.openQ(Y*WW+X+4),r0=meshLedger.account('stone').r,o0=meshLedger.openTotal();let n=0;while(tile(X+4,Y)&&n<600){cut(X+4.5,Y+.5,1);n++;}
+        return {had:q,added:meshLedger.account('stone').r-r0,elsewhere:meshLedger.openTotal()-o0+q,gone:!tile(X+4,Y)}})()`);
+      const L5 = await read();
+      check('ledger', 'after the reload a partly paid tile still adds only the rest of its unit', more.gone && more.had > 0 && more.added === 64 - more.had + more.elsewhere && sound(L5), `X${spot.x + 4}: ${more.had} credited before the save, ${more.added - more.elsewhere} more at collection`);
+      note('ledger', 'history (last payments: number, material, items, tile, credited total, paid total)', j(L5.log.slice(-4)));
+      // 5. a refused write: bag, ledger and terrain go back together to the last good save
+      const refused = await lib.run(page, `(()=>{${CUT}const X=${spot.x},Y=${spot.y};saveGame(true);const good=localStorage.getItem(SAVE_KEY);
+        const proto=Storage.prototype,orig=proto.setItem;proto.setItem=function(k,v){if(k===SAVE_KEY)throw new DOMException('quota','QuotaExceededError');return orig.call(this,k,v)};
+        let n=0;while(tile(X+6,Y)&&n<600){cut(X+6.5,Y+.5,1);n++;}const during={stone:game.inv.stone,r:meshLedger.account('stone').r,mined:game.mined};
+        const saved=saveGame(true);proto.setItem=orig;const same=localStorage.getItem(SAVE_KEY)===good;
+        meshSeedBound=null;readGame();meshOn();
+        return {saved,same,during,after:{stone:game.inv.stone,r:meshLedger.account('stone').r,mined:game.mined,tile:tile(X+6,Y),p:meshLedger.account('stone').p}}})()`);
+      check('ledger', 'refused save: after loading, bag, ledger and tile are those of the last good save together', refused.saved === false && refused.same && refused.after.tile === 'stone' && refused.after.r === L5.r - (L5.r - L5.a.stone.r) && refused.after.stone === L5.inv.stone && refused.after.mined === L5.mined && refused.during.mined === L5.mined + 1, `during: stone ${refused.during.stone}, credited ${refused.during.r}, tiles ${refused.during.mined}; after loading: stone ${refused.after.stone}, credited ${refused.after.r}, tiles ${refused.after.mined}, tile back (${refused.after.tile})`);
+      // 6. a ledger that does not hold together, or belongs to another surface, is not used
+      const bad = await lib.run(page, `(()=>{const X=${spot.x},Y=${spot.y};saveGame(true);const raw=localStorage.getItem(SAVE_KEY),out={};
+        const load=(name,edit)=>{const g=JSON.parse(raw);edit(g.meshLedgerV1);localStorage.setItem(SAVE_KEY,JSON.stringify(g));meshSeedBound=null;const ok=readGame();meshOn();
+          out[name]={ok,kinds:meshLedger.kinds().length,open:meshLedger.openCount(),stone:game.inv.stone,mined:game.mined};};
+        load('paidTooMuch',l=>{l.a.stone[2]+=5});load('otherSurface',l=>{l.id='someone-else'});load('brokenCredits',l=>{l.o='AAAA'});
+        ${CUT}const s0=game.inv.stone;let n=0;while(tile(X+8,Y)&&n<600){cut(X+8.5,Y+.5,1);n++;}out.pay={gone:!tile(X+8,Y),stone:game.inv.stone-s0,acct:meshLedger.account('stone')};
+        localStorage.setItem(SAVE_KEY,raw);meshSeedBound=null;readGame();meshOn();out.restored=meshLedger.account('stone').r;return out})()`);
+      check('ledger', 'a damaged or foreign ledger is refused as a whole; the game loads and tiles then pay as whole tiles', ['paidTooMuch', 'otherSurface', 'brokenCredits'].every(k => bad[k].ok && bad[k].kinds === 0 && bad[k].open === 0 && bad[k].stone === L5.inv.stone && bad[k].mined === L5.mined) && bad.pay.gone && bad.pay.stone === 1 && bad.pay.acct.p === 1 && bad.restored === L5.a.stone.r, `paid more than credited / other surface id / broken credit list: each loads with an empty ledger and the bag unchanged (stone ${bad.paidTooMuch.stone}); the next tile pays +${bad.pay.stone}`);
+      check('ledger', 'no page errors', s.problems.length === 0, j(s.problems.slice(0, 3)));
+    } finally { await s.context.close(); }
+
+    // 7. ore bonus (pickaxe ore affinity): one roll per tile, as in the tile build
+    const r = {};
+    for (const [label, url] of [['base', baseUrl], ['mesh', meshUrl]]) {
+      const g = await fresh(browser, url, 'pc');
+      try {
+        const page = g.page;
+        const t = await lib.run(page, `(()=>{game.pickaxeForge.rank=Math.max(game.pickaxeForge.rank||0,7);game.pickaxeForge.affinity='ore';game.tool='pickaxe';const rate=pickaxeOreBonusRate();
+          for(let y=80;y<170;y++)for(let x=60;x<470;x++){const t=tile(x,y);if(t&&SS_CARGO_WEIGHTS[t]&&rand(x,y,943)<rate&&[[-1,0],[-1,-1],[-2,0],[-2,-1]].every(([a,b])=>['stone','dirt'].includes(tile(x+a,y+b)))&&solid(tile(x-1,y+1)))return {x,y,t,rate,affinity:equippedAffinity()};}return null})()`);
+        if (!t) { r[label] = null; continue; }
+        await page.evaluate(([x, y]) => { const d = window.__sandstarDebug; d.teleport(x - .5, y + .98); d.mine(x - 1, y); d.mine(x - 1, y - 1); }, [t.x, t.y]);
+        await page.waitForTimeout(1300);
+        const before = await lib.run(page, `({n:game.inv[${j(t.t)}]||0,bonus:game.pickaxeForge.bonusOreDrops||0,load:ssCargoLoad()})`);
+        const ms = await holdAt(page, t.x + .5, t.y + .5, 15000, async () => !(await lib.run(page, `tile(${t.x},${t.y})`)));
+        await page.waitForTimeout(200);
+        const after = await lib.run(page, `({n:game.inv[${j(t.t)}]||0,bonus:game.pickaxeForge.bonusOreDrops||0,load:ssCargoLoad(),acct:typeof meshLedger!=='undefined'&&meshLedger?meshLedger.account(${j(t.t)}):null})`);
+        r[label] = { t, ms, gain: after.n - before.n, bonus: after.bonus - before.bonus, kg: after.load - before.load, acct: after.acct, problems: g.problems.slice() };
+      } finally { await g.context.close(); }
+    }
+    if (!r.base || !r.mesh) note('ledger', 'ore bonus', 'no ore tile with a winning bonus roll and room to stand next to it; not run');
+    else {
+      check('ledger', 'ore bonus: the same tile pays the same items and cargo weight as in the tile build, the bonus once', r.mesh.t.x === r.base.t.x && r.mesh.t.y === r.base.t.y && r.mesh.gain === r.base.gain && r.base.gain === 2 && r.mesh.bonus === 1 && Math.abs(r.mesh.kg - r.base.kg) < 1e-6 && r.mesh.acct.x === 1,
+        `${r.mesh.t.t} at X${r.mesh.t.x} Y${r.mesh.t.y} (bonus rate ${r.mesh.t.rate}): tile build +${r.base.gain} (${r2(r.base.kg)} kg), mesh +${r.mesh.gain} (${r2(r.mesh.kg)} kg), ledger ${j(r.mesh.acct)}`);
+      check('ledger', 'ore bonus: no page errors', r.base.problems.length === 0 && r.mesh.problems.length === 0, j(r.mesh.problems.slice(0, 3)));
+    }
   },
 
   // M8: two fingers at once, cancel, rotation

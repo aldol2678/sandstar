@@ -43,6 +43,7 @@ function create(opt) {
   const OF = new Uint8Array(VW * VH);  // 1 = D is a dug override
   const built = new Uint8Array(CX * CY);
   const dirty = new Set();             // chunk indices whose picture is stale
+  const volume = new Map();            // tile index -> rock removed since the last takeVolume(), in Q units
   let overrides = 0;
 
   function hash3(x, y, k) {
@@ -117,8 +118,21 @@ function create(opt) {
     const r0 = Math.max(0, Math.floor((j - 2) / CV)), r1 = Math.min(CY - 1, Math.floor((j + 2) / CV));
     for (let cj = r0; cj <= r1; cj++) for (let ci = c0; ci <= c1; ci++) dirty.add(cj * CX + ci);
   }
+  // Volume unit: a vertex that stops being rock is worth 4 Q, shared by the tiles that touch it
+  // (4 inside a tile, 2 + 2 on an edge, 1 each on a corner), so a whole tile is UNIT = 64 Q.
+  function addVolume(idx) {
+    const i = idx % VW, j = (idx - i) / VW;
+    const txa = i % S === 0 ? i / S - 1 : Math.floor(i / S), txb = Math.floor(i / S);
+    const tya = j % S === 0 ? j / S - 1 : Math.floor(j / S), tyb = Math.floor(j / S);
+    const share = 4 / ((txb - txa + 1) * (tyb - tya + 1));
+    for (let ty = tya; ty <= tyb; ty++) for (let tx = txa; tx <= txb; tx++) {
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+      const k = ty * W + tx; volume.set(k, (volume.get(k) || 0) + share);
+    }
+  }
   function setOverride(idx, value) {
     if (!OF[idx]) { OF[idx] = 1; overrides++; }
+    if (D[idx] >= ISO && value < ISO) addVolume(idx);
     D[idx] = value;
   }
   // area share of a tile that is still rock (trapezoid weights over its (S+1)^2 vertices)
@@ -140,8 +154,11 @@ function create(opt) {
     return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
   }
   // Remove rock along the capsule a->b. amount is "seconds of work"; factorOf(tx,ty) is the
-  // tile's damage per second (0 = cannot be carved). With force, the capsule is cut to the
-  // profile outright (used when a whole tile is removed by tile-based rules).
+  // tile's damage per second: 0 = not carved by its own rate (a neighbour's rate still cuts the
+  // shared edge), below 0 = kept whole: no vertex of that tile is touched, edges included, and
+  // the open side of its surface (air vertices one step outside it) stays where it is.
+  // With force, the capsule is cut to the profile outright (used when a whole tile is removed
+  // by tile-based rules).
   function carve(q) {
     const ax = q.ax, ay = q.ay, bx = q.bx === undefined ? ax : q.bx, by = q.by === undefined ? ay : q.by;
     const R = q.R, inner = (q.inner === undefined ? 0.45 : q.inner) * R, amount = q.amount || 0, force = !!q.force;
@@ -166,11 +183,16 @@ function create(opt) {
       // a vertex on a tile border belongs to every tile that touches it
       const txa = i % S === 0 ? i / S - 1 : Math.floor(i / S), txb = Math.floor(i / S);
       const tya = j % S === 0 ? j / S - 1 : Math.floor(j / S), tyb = Math.floor(j / S);
-      let f = 0;
+      let f = 0, kept = false;
       for (let ty = tya; ty <= tyb; ty++) for (let tx = txa; tx <= txb; tx++) {
-        const v = factor(tx, ty); if (v > 0 && (f === 0 || v < f)) f = v;
+        const v = factor(tx, ty); if (v < 0) kept = true; else if (v > 0 && (f === 0 || v < f)) f = v;
       }
-      if (f <= 0) continue;
+      if (kept || f <= 0) continue;
+      if (cur < ISO) {
+        const rxa = Math.floor((i - 2) / S), rxb = Math.floor((i + 1) / S), rya = Math.floor((j - 2) / S), ryb = Math.floor((j + 1) / S);
+        for (let ty = rya; ty <= ryb && !kept; ty++) for (let tx = rxa; tx <= rxb; tx++) if (factor(tx, ty) < 0) { kept = true; break; }
+        if (kept) continue;
+      }
       let next;
       if (force) next = Math.min(cur, Math.round(255 * (1 - fall)));
       else next = Math.max(0, Math.round(cur - amount * f * fall * 255));
@@ -198,7 +220,8 @@ function create(opt) {
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const idx = j * VW + i; if (!OF[idx]) continue;
       const inside = filled && i >= tx * S && i <= tx * S + S && j >= ty * S && j <= ty * S + S;
-      if (inside || Math.abs(D[idx] - B[idx]) <= 2) { OF[idx] = 0; overrides--; D[idx] = B[idx]; }
+      // dropping a pin must not turn rock into air or back: volume only changes by digging
+      if (inside || (Math.abs(D[idx] - B[idx]) <= 2 && (D[idx] >= ISO) === (B[idx] >= ISO))) { OF[idx] = 0; overrides--; D[idx] = B[idx]; }
       markDirty(i, j);
     }
   }
@@ -320,8 +343,102 @@ function create(opt) {
     raster, contours, encode, decode, wobble, vnoise,
     overrideCount: () => overrides,
     takeDirty: () => { const list = [...dirty]; dirty.clear(); return list; },
+    // [tile index, Q, tile index, Q, ...] removed since the last call
+    takeVolume: () => { const list = []; for (const [k, q] of volume) list.push(k, q); volume.clear(); return list; },
     invalidateAll: () => { built.fill(0); for (let c = 0; c < CX * CY; c++) dirty.add(c); },
   };
 }
 
-module.exports = { create, ISO, b64encode, b64decode };
+// Volume-unit reward ledger, kept apart from the terrain. Every tile is a deposit of UNIT Q of
+// its material. Rock removed from a tile that still stands is credited as it goes (open[cell]);
+// when the tile gives way the rest of its UNIT is credited, so one tile is worth exactly UNIT
+// however it was dug. Per material: r = Q credited, x = bonus items granted, p = items paid;
+// due = floor(r / UNIT) + x - p. Items are paid one at a time and only while canPay allows, so
+// nothing is paid twice, nothing is lost and the cargo limit holds: what cannot be paid stays due.
+const UNIT = 64, LOG_MAX = 32, KIND = /^[a-z]{1,16}$/;
+function createLedger() {
+  let acct = {}, open = new Map(), log = [], seq = 0, released = null;
+  const account = kind => { if (!KIND.test(kind)) throw Error('bad material'); return acct[kind] || (acct[kind] = { r: 0, x: 0, p: 0 }); };
+  const due = kind => { const a = acct[kind]; return a ? Math.floor(a.r / UNIT) + a.x - a.p : 0; };
+  // rock removed from a standing tile; returns the Q actually credited (never more than the tile holds)
+  function credit(kind, cell, q) {
+    const cur = open.get(cell) || 0, add = Math.max(0, Math.min(Math.round(q), UNIT - cur));
+    if (add <= 0) return 0;
+    open.set(cell, cur + add); account(kind).r += add;
+    return add;
+  }
+  // the tile at cell left the tile world: remember what it had been credited until close() asks
+  function release(cell) {
+    const q = open.get(cell) || 0; open.delete(cell); released = { cell, q };
+    return q;
+  }
+  // the tile gave way through the reward path: credit the rest of its UNIT
+  function close(kind, cell) {
+    let prior = open.get(cell) || 0; open.delete(cell);
+    if (released && released.cell === cell) prior = Math.max(prior, released.q);
+    released = null;
+    const rest = Math.max(0, UNIT - prior); account(kind).r += rest;
+    return rest;
+  }
+  function bonus(kind, n) { account(kind).x += n === undefined ? 1 : n; }
+  // pay what is due; canPay(kind) is asked before every single item
+  function settle(canPay, pay, where) {
+    let paid = 0;
+    for (const kind of Object.keys(acct)) {
+      let n = 0;
+      while (due(kind) > 0 && canPay(kind)) { acct[kind].p++; n++; pay(kind); }
+      if (n) { paid += n; log.push([++seq, kind, n, where ? where.x : -1, where ? where.y : -1, acct[kind].r, acct[kind].p]); }
+    }
+    if (log.length > LOG_MAX) log = log.slice(log.length - LOG_MAX);
+    return paid;
+  }
+  function encode() {
+    const bytes = [], cells = [...open.keys()].sort((a, b) => a - b);
+    const varint = n => { while (n >= 128) { bytes.push((n & 127) | 128); n = Math.floor(n / 128); } bytes.push(n); };
+    let last = 0;
+    for (const c of cells) { varint(c - last); bytes.push(open.get(c)); last = c; }
+    const a = {}; for (const k of Object.keys(acct)) a[k] = [acct[k].r, acct[k].x, acct[k].p];
+    return { a, o: b64encode(Uint8Array.from(bytes)), l: log.map(e => e.slice()), n: seq };
+  }
+  // returns false (and stays empty) when the stored ledger does not hold together
+  function decode(raw) {
+    acct = {}; open = new Map(); log = []; seq = 0; released = null;
+    try {
+      if (!raw || typeof raw !== 'object' || typeof raw.a !== 'object' || Array.isArray(raw.a) || typeof raw.o !== 'string') throw Error('shape');
+      const nextAcct = {}, nextOpen = new Map();
+      const names = Object.keys(raw.a); if (names.length > 40) throw Error('materials');
+      for (const k of names) {
+        const v = raw.a[k];
+        if (!KIND.test(k) || !Array.isArray(v) || v.length !== 3) throw Error('account');
+        const [r, x, p] = v;
+        if (!Number.isSafeInteger(r) || r < 0 || !Number.isSafeInteger(x) || x < 0 || !Number.isSafeInteger(p) || p < 0) throw Error('numbers');
+        if (p > Math.floor(r / UNIT) + x) throw Error('paid more than credited');
+        nextAcct[k] = { r, x, p };
+      }
+      const bytes = b64decode(raw.o); let at = 0, cell = 0;
+      while (at < bytes.length) {
+        let n = 0, mul = 1, b;
+        do { if (at >= bytes.length) throw Error('short'); b = bytes[at++]; n += (b & 127) * mul; mul *= 128; } while (b & 128);
+        if (at >= bytes.length) throw Error('short');
+        cell += n; const q = bytes[at++];
+        if (q <= 0 || q > UNIT || nextOpen.has(cell)) throw Error('open');
+        nextOpen.set(cell, q);
+      }
+      acct = nextAcct; open = nextOpen;
+      if (Array.isArray(raw.l)) log = raw.l.filter(e => Array.isArray(e) && e.length === 7 && KIND.test(e[1]) && e.every((v, i) => i === 1 || Number.isFinite(v))).slice(-LOG_MAX).map(e => e.slice());
+      seq = Number.isSafeInteger(raw.n) && raw.n >= 0 ? raw.n : log.length;
+      return true;
+    } catch (_) { acct = {}; open = new Map(); log = []; seq = 0; return false; }
+  }
+  return {
+    UNIT, credit, release, close, bonus, due, settle, encode, decode,
+    account: kind => (acct[kind] ? { ...acct[kind], due: due(kind) } : { r: 0, x: 0, p: 0, due: 0 }),
+    kinds: () => Object.keys(acct),
+    openQ: cell => open.get(cell) || 0,
+    openCount: () => open.size,
+    openTotal: () => { let t = 0; for (const q of open.values()) t += q; return t; },
+    log: () => log.map(e => e.slice()),
+  };
+}
+
+module.exports = { create, createLedger, UNIT, ISO, b64encode, b64decode };

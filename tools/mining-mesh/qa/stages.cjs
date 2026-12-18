@@ -244,6 +244,8 @@ const SECTIONS = {
       { const n = (await get(page)).mined, g = await get(page); await holdAt(page, g.x + 2.3, g.y + .5, 900); o.farMined = (await get(page)).mined - n; }
       const g1 = await get(page);
       o.dirt = { mined: g1.mined - g0.mined, edits: g1.edits - g0.edits, dirt: g1.inv.dirt - g0.inv.dirt };
+      const ledger = () => page.evaluate(() => (window.__sandstarMesh ? window.__sandstarMesh.ledger() : null));
+      o.dirtLedger = await ledger();
       // the nearest ore vein under the entrance area
       const ore = await page.evaluate(() => {
         const d = window.__sandstarDebug, ORES = ['orecoal', 'copper', 'iron'];
@@ -265,14 +267,19 @@ const SECTIONS = {
       o.xp = c0 === null ? null : c1 - c0;
       o.invTotal = Object.values(h2.inv).reduce((a, b) => a + b, 0) - Object.values(g0.inv).reduce((a, b) => a + b, 0);
       o.minedTotal = h2.mined - g0.mined;
+      o.ledger = await ledger();
       return o;
     });
     const b = r.base, m = r.mesh;
-    check('rewards', 'three dirt tiles: mined count, edits and dirt match the tile build', j(m.dirt) === j(b.dirt) && m.dirt.mined === 3, `base ${j(b.dirt)}, mesh ${j(m.dirt)}`);
+    // materials are paid by volume: one unit (64) per collected tile, plus what was shaved off tiles that still stand
+    const dl = m.dirtLedger.accounts.dirt;
+    check('rewards', 'three dirt tiles: mined count and edits match the tile build, dirt is paid by volume', m.dirt.mined === 3 && b.dirt.mined === 3 && m.dirt.edits === b.dirt.edits && b.dirt.dirt === 3 && dl.r === 64 * 3 + m.dirtLedger.openUnits && m.dirt.dirt === Math.floor(dl.r / 64), `base ${j(b.dirt)}, mesh ${j(m.dirt)}; ledger: ${dl.r} units of dirt credited = 3 tiles x 64 + ${m.dirtLedger.openUnits} shaved off standing tiles`);
     check('rewards', 'rock beyond the mining reach cannot be dug in either build', m.farMined === 0 && b.farMined === 0, `base +${b.farMined}, mesh +${m.farMined} at 2.3 tiles`);
     check('rewards', 'the same ore tile pays the same ore', j(m.ore) === j(b.ore) && m.oreGain === b.oreGain && m.oreGain >= 1, `${m.ore.t} at X${m.ore.x} Y${m.ore.y}: base +${b.oreGain} in ${b.oreMs} ms, mesh +${m.oreGain} in ${m.oreMs} ms`);
     check('rewards', 'an ore tile pays once: digging on at the same spot adds no ore', m.oreAgain === 0 && m.tileAfter === null, `mesh +${m.oreAgain} after the tile was collected`);
-    check('rewards', 'every collected tile is one inventory item (no duplicates, nothing lost)', m.invTotal >= m.minedTotal && m.invTotal - m.minedTotal === b.invTotal - b.minedTotal, `base mined ${b.minedTotal} / items ${b.invTotal}, mesh mined ${m.minedTotal} / items ${m.invTotal}`);
+    const acc = Object.values(m.ledger.accounts), credited = acc.reduce((a, v) => a + v.r, 0), paid = acc.reduce((a, v) => a + v.p, 0);
+    check('rewards', 'tile build: every collected tile is one inventory item', b.invTotal === b.minedTotal, `mined ${b.minedTotal} / items ${b.invTotal}`);
+    check('rewards', 'mesh: every collected tile is credited one unit, and the bag holds exactly what the ledger paid (no duplicates, nothing lost)', credited === 64 * m.minedTotal + m.ledger.openUnits && m.invTotal === paid && acc.every(v => v.due === 0 && v.p === Math.floor(v.r / 64) + v.x), `mined ${m.minedTotal}; credited ${credited} = 64 x ${m.minedTotal} + ${m.ledger.openUnits} on standing tiles; items ${m.invTotal}, ledger paid ${paid}`);
     if (m.xp !== null) check('rewards', 'ore XP matches the tile build', m.xp >= b.xp && b.xp > 0, `base +${b.xp} xp, mesh +${m.xp} xp (mesh may break extra rock around the vein)`);
     check('rewards', 'no page errors', m.problems.length === 0 && b.problems.length === 0, j(m.problems.slice(0, 3)));
   },

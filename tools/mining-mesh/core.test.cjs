@@ -2,7 +2,7 @@
 // node --test tools/mining-mesh/core.test.cjs
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { create, ISO, b64encode, b64decode } = require('./core.js');
+const { create, createLedger, UNIT, ISO, b64encode, b64decode } = require('./core.js');
 
 // A small tile world: air above row 10, rock below, a fixed slab at x 2..4 on row 10.
 function world(extra = {}) {
@@ -189,5 +189,131 @@ test('base64 helpers round-trip every length', () => {
   for (let n = 0; n < 9; n++) {
     const bytes = Uint8Array.from({ length: n }, (_, i) => (i * 73 + 11) & 255);
     assert.deepEqual([...b64decode(b64encode(bytes))], [...bytes]);
+  }
+});
+
+test('a kept tile (factor below 0) is not touched at all, edges and open face included', () => {
+  const { core } = world();
+  // open a pocket next to tile (20,12) so that it has a free face, then mark it as kept
+  for (let k = 0; k < 400; k++) core.carve({ ax: 19.5, ay: 12.5, R: 0.6, inner: 0.5, amount: 0.05 });
+  const frac0 = core.tileFrac(20, 12);
+  const snap = []; for (let y = 11.75; y <= 13.25; y += 0.25) for (let x = 19.75; x <= 21.25; x += 0.25) snap.push(core.sample(x, y));
+  const kept = (tx, ty) => (tx === 20 && ty === 12 ? -1 : 1);
+  let changedElsewhere = 0;
+  for (const [ax, ay] of [[20.5, 12.5], [20.02, 12.5], [20.5, 12.02], [20.98, 12.98], [19.9, 12.5], [20.5, 11.9], [21.1, 12.5], [20.5, 13.1]]) {
+    for (let k = 0; k < 300; k++) changedElsewhere += core.carve({ ax, ay, R: 1, inner: 0.5, amount: 0.05, factorOf: kept }).changed;
+  }
+  assert.ok(changedElsewhere > 0, 'the neighbours were dug');
+  assert.equal(core.tileFrac(20, 12), frac0, 'the kept tile has all of its rock');
+  // its own vertices, and the air vertices one step outside it (where its open face ends), are as they were
+  let at = 0, own = 0, air = 0;
+  for (let y = 11.75; y <= 13.25; y += 0.25) for (let x = 19.75; x <= 21.25; x += 0.25) {
+    const inside = x >= 20 && x <= 21 && y >= 12 && y <= 13;
+    if (inside) { own++; assert.equal(core.sample(x, y), snap[at], `vertex (${x}, ${y}) of the kept tile is unchanged`); }
+    else if (snap[at] < ISO) { air++; assert.equal(core.sample(x, y), snap[at], `air vertex (${x}, ${y}) next to the kept tile is unchanged`); }
+    at++;
+  }
+  assert.equal(own, 25); assert.ok(air >= 3, 'the pocket gave it an open face');
+  assert.ok(core.tileFrac(21, 12) < 0.5 && core.tileFrac(20, 13) < 0.5, 'tiles next to it still give way');
+  // a tile between two kept tiles can still be dug out
+  const { core: c2 } = world();
+  const two = (tx, ty) => (ty === 14 && (tx === 19 || tx === 21) ? -1 : 1);
+  for (let k = 0; k < 600; k++) c2.carve({ ax: 20.5, ay: 14.5, R: 0.72, inner: 0.45, amount: 0.05, factorOf: two });
+  assert.ok(c2.tileFrac(20, 14) < 0.5, 'the tile between two kept tiles gives way');
+  assert.equal(c2.tileFrac(19, 14), 1); assert.equal(c2.tileFrac(21, 14), 1);
+});
+
+test('removed rock is counted in volume units: a whole tile is UNIT', () => {
+  const { core } = world();
+  core.takeVolume();
+  // cut one tile out completely, and nothing else: its own factor only
+  const only = (tx, ty) => (tx === 20 && ty === 14 ? 1 : 0);
+  for (let k = 0; k < 400; k++) core.carve({ ax: 20.5, ay: 14.5, R: 1.2, inner: 0.9, amount: 0.05, factorOf: only });
+  assert.equal(core.tileFrac(20, 14), 0);
+  const vol = core.takeVolume(), byTile = new Map();
+  for (let i = 0; i < vol.length; i += 2) byTile.set(vol[i], vol[i + 1]);
+  assert.equal(byTile.get(14 * 48 + 20), UNIT, 'all of the tile');
+  // the edges it shares were cut too, and those shares went to the neighbours
+  assert.equal(byTile.get(14 * 48 + 19), 2 * 3 + 1 * 2, 'left neighbour: three edge vertices and two corners');
+  assert.equal(byTile.get(13 * 48 + 19), 1, 'diagonal neighbour: one corner');
+  let total = 0; for (const q of byTile.values()) total += q;
+  assert.equal(total, 25 * 4, '25 vertices, 4 units each');
+  assert.deepEqual(core.takeVolume(), [], 'taken once');
+  for (let k = 0; k < 50; k++) core.carve({ ax: 20.5, ay: 14.5, R: 1.2, inner: 0.9, amount: 0.05, factorOf: only });
+  assert.deepEqual(core.takeVolume(), [], 'air cannot be removed again');
+});
+
+test('ledger: one tile pays one unit however it is dug', () => {
+  const L = createLedger(); let items = 0; const pay = () => { items++; };
+  // whole tiles with nothing credited before
+  for (let c = 0; c < 5; c++) { L.release(c); L.close('copper', c); L.settle(() => true, pay); }
+  assert.equal(items, 5);
+  // dug bit by bit, then the rest when it gives way
+  L.credit('copper', 100, 10); L.credit('copper', 100, 23); L.settle(() => true, pay);
+  assert.equal(items, 5); assert.equal(L.openQ(100), 33);
+  L.release(100); assert.equal(L.close('copper', 100), UNIT - 33); L.settle(() => true, pay);
+  assert.equal(items, 6); assert.equal(L.openQ(100), 0);
+  assert.deepEqual(L.account('copper'), { r: 6 * UNIT, x: 0, p: 6, due: 0 });
+  // closing the same cell again without a tile in between cannot happen in the game; a new tile there is a new deposit
+  L.release(100); L.close('copper', 100); L.settle(() => true, pay);
+  assert.equal(items, 7);
+});
+
+test('ledger: partial digs of several tiles add up to whole items', () => {
+  const L = createLedger(); let items = 0; const pay = () => { items++; };
+  L.credit('iron', 1, 30); L.credit('iron', 2, 30); L.settle(() => true, pay);
+  assert.equal(items, 0); assert.equal(L.account('iron').r, 60);
+  L.credit('iron', 3, 30); L.settle(() => true, pay);
+  assert.equal(items, 1, '90 units of iron: one item, 26 carried over');
+  // the three tiles give way later: each adds only what it had left
+  for (const c of [1, 2, 3]) { L.release(c); L.close('iron', c); }
+  L.settle(() => true, pay);
+  assert.equal(items, 3, 'three tiles, three items in the end');
+  assert.equal(L.account('iron').r, 3 * UNIT);
+});
+
+test('ledger: a tile is never credited more than it holds', () => {
+  const L = createLedger();
+  assert.equal(L.credit('stone', 7, 50), 50);
+  assert.equal(L.credit('stone', 7, 50), 14, 'capped at UNIT');
+  assert.equal(L.credit('stone', 7, 5), 0);
+  L.release(7); assert.equal(L.close('stone', 7), 0);
+  assert.equal(L.account('stone').r, UNIT);
+  // a tile that left the tile world without the reward path keeps what was credited and no more
+  L.credit('stone', 8, 20); L.release(8); L.release(9);
+  assert.equal(L.account('stone').r, UNIT + 20);
+  assert.equal(L.openQ(8), 0);
+  assert.equal(L.close('stone', 10), UNIT, 'the remembered release belongs to another cell');
+});
+
+test('ledger: what cannot be carried stays due and is paid later, one item at a time', () => {
+  const L = createLedger(); let items = 0, room = 1; const pay = () => { items++; room--; };
+  L.release(1); L.close('copper', 1); L.release(2); L.close('copper', 2); L.bonus('copper');
+  assert.equal(L.account('copper').due, 3);
+  assert.equal(L.settle(() => room > 0, pay, { x: 4, y: 5 }), 1);
+  assert.equal(items, 1); assert.equal(L.account('copper').due, 2, 'two items wait');
+  assert.equal(L.settle(() => room > 0, pay), 0);
+  room = 5; assert.equal(L.settle(() => room > 0, pay), 2);
+  assert.equal(items, 3); assert.equal(L.account('copper').due, 0);
+  assert.equal(L.settle(() => true, pay), 0, 'nothing is paid twice');
+  const log = L.log();
+  assert.equal(log.length, 2); assert.deepEqual(log[0].slice(0, 5), [1, 'copper', 1, 4, 5]);
+});
+
+test('ledger: save round trip, and a broken ledger is refused as a whole', () => {
+  const L = createLedger(); let items = 0;
+  L.credit('copper', 12, 17); L.credit('dirt', 40000, 63); L.credit('dirt', 98303, 1); L.release(5); L.close('dirt', 5); L.bonus('copper', 2);
+  L.settle(k => k === 'dirt', () => { items++; }, { x: 1, y: 2 });
+  const saved = JSON.parse(JSON.stringify(L.encode()));
+  const M = createLedger(); assert.equal(M.decode(saved), true);
+  assert.deepEqual(M.encode(), saved);
+  assert.equal(M.openQ(12), 17); assert.equal(M.openQ(40000), 63); assert.equal(M.openQ(98303), 1); assert.equal(M.openCount(), 3);
+  assert.deepEqual(M.account('copper'), { r: 17, x: 2, p: 0, due: 2 });
+  assert.deepEqual(M.account('dirt'), { r: UNIT + 64, x: 0, p: 2, due: 0 });
+  for (const bad of [null, {}, { a: [], o: '' }, { a: { copper: [10, 0, 1] }, o: '' }, { a: { copper: [-1, 0, 0] }, o: '' }, { a: { 'Bad Name': [0, 0, 0] }, o: '' },
+    { a: { copper: [1.5, 0, 0] }, o: '' }, { a: {}, o: b64encode(Uint8Array.from([3, 0])) }, { a: {}, o: b64encode(Uint8Array.from([3, 65])) }, { a: {}, o: b64encode(Uint8Array.from([3])) }]) {
+    const N = createLedger(); N.credit('iron', 1, 5);
+    assert.equal(N.decode(bad), false, JSON.stringify(bad));
+    assert.equal(N.kinds().length, 0, 'empty after a refused ledger'); assert.equal(N.openCount(), 0);
   }
 });
