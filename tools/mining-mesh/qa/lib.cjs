@@ -4,9 +4,19 @@ const { newWorld, continueWorld } = require('../../farm-cooking-b/qa/lib.cjs');
 
 const VIEW = { pc: { width: 1280, height: 800 }, m390: { width: 390, height: 844 }, m844: { width: 844, height: 390 } };
 
+// Test-only probe: with { probe: true } the page gets window.__qa.run(source), which evaluates
+// inside the game script (the build itself is not changed; the document is patched on the way
+// to the test browser). Used for fixed-time digs, cargo, save and rope conditions.
+const PROBE_MARK = 'let hasSave=readGame();', PROBE_SRC = 'window.__qa={run:src=>eval(src)};';
 async function open(browser, url, mode = 'pc', extra = {}) {
-  const mobile = mode !== 'pc';
-  const context = await browser.newContext({ viewport: VIEW[mode], isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block', ...extra });
+  const mobile = mode !== 'pc', { probe, ...options } = extra;
+  const context = await browser.newContext({ viewport: VIEW[mode], isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block', ...options });
+  if (probe) await context.route('**/*', async route => {
+    if (route.request().resourceType() !== 'document') return route.continue();
+    const response = await route.fetch(), body = await response.text();
+    if (body.split(PROBE_MARK).length !== 2) throw new Error('probe marker not found exactly once');
+    await route.fulfill({ response, body: body.replace(PROBE_MARK, PROBE_SRC + PROBE_MARK) });
+  });
   const page = await context.newPage(), problems = [];
   page.setDefaultTimeout(20000);
   page.on('pageerror', e => problems.push('pageerror: ' + e.message));
@@ -41,7 +51,9 @@ async function screenOf(page, x, y) {
   }, [x, y]);
 }
 
+// Evaluate source text inside the game script (needs { probe: true }).
+const run = (page, src) => page.evaluate(s => window.__qa.run(s), src);
 const state = page => page.evaluate(() => ({ ...window.__sandstarDebug.get(), mesh: window.__sandstarMesh ? window.__sandstarMesh.state() : null }));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-module.exports = { chromium, VIEW, open, enterMine, freshMine, screenOf, state, sleep, newWorld, continueWorld };
+module.exports = { chromium, VIEW, open, run, enterMine, freshMine, screenOf, state, sleep, newWorld, continueWorld };

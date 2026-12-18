@@ -1,6 +1,7 @@
 /* SANDSTAR mining mesh 2026-12-18 (mining-mesh-20261218): continuous density terrain for the mine.
-   Tile ids, rewards, the save key and game.edits stay as they are: a tile is still removed from
-   game.edits when less than half of it is left, and the dug surface is kept in game.meshMineV1. */
+   Tile ids, rewards and game.edits stay as they are: a tile is still removed from game.edits when
+   less than half of it is left, and the dug surface is kept in game.meshMineV1. The build saves
+   under its own lab key and only reads the official save as a copy (see patch.py). */
 const MESH_KINDS=new Set(['dirt','grass','stone','sand','snow','orecoal','copper','iron','crystal','titanium','starshard','amber','opal','relic']);
 const MESH_TEX=16,MESH_BREAK_FRAC=.5,MESH_STEP_UP=.5,MESH_HEAD_SLIP=.2,MESH_SLOPE_UP=.09;
 // gain .5: a vertex opens when half its density is gone, so half the rate makes a tile aimed at
@@ -9,14 +10,16 @@ const MESH_TEX=16,MESH_BREAK_FRAC=.5,MESH_STEP_UP=.5,MESH_HEAD_SLIP=.2,MESH_SLOP
 const MESH_TOOL={pickaxe:{R:.72,inner:.45,gain:.5},drill:{R:.5,inner:.6,gain:.45},hammer:{R:1,inner:.3,gain:.5}};
 const MESH_PAD_BITE=.55,MESH_PAD_DRILL_R=.68,MESH_PAD_DRILL_GAIN=1.3,MESH_TAP=.18,MESH_REACH_SLACK=.1; // the pointer reaches as far as a tile centre did
 let meshEnabled=!/[?&]mesh=0(&|$)/.test(location.search);
-let meshCore=null,meshSeedBound=null,meshId='',meshRev=0,meshSaveDirty=false,meshSaveSkipped=false;
+let meshCore=null,meshSeedBound=null,meshId='',meshRev=0,meshSaveDirty=false,meshSaveFail=null,meshSaveFailNoticeAt=-1e9;
+// every vertex of the mine dug at once encodes to about 2.2M characters, so this is never met in play
+const MESH_SAVE_MAX=3e6;
 let meshPtr=null,meshStroke=null,meshFxTimer=0,meshBreakingKey=null,meshWire=false,meshArtState=-1;
 let meshCrack={stage:0,at:-1e9},meshStats={carves:0,breaks:0,rasters:0,rasterMs:0,slivers:0,unstuck:0,lastAim:null};
 const meshPictures=new Map(),meshTexelCache=new Map(),meshArtTexels=new Map();
 let meshBufD=null,meshBufDmg=null;
 
 function meshNormalizeSave(raw){
- if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.v!==1||typeof raw.id!=='string'||raw.id.length>40||typeof raw.o!=='string'||raw.o.length>3e6)return undefined;
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.v!==1||typeof raw.id!=='string'||raw.id.length>40||typeof raw.o!=='string'||raw.o.length>MESH_SAVE_MAX)return undefined;
  return {v:1,id:raw.id,rev:Number.isSafeInteger(raw.rev)&&raw.rev>=0?raw.rev:0,o:raw.o};
 }
 function meshTileCode(x,y){
@@ -44,7 +47,7 @@ function meshSync(){
   return true;
  }
  meshCore=SSMeshCore.create({W:WW,H:WH,S:4,CH:8,seed:game.seed,host:{code:meshTileCode,amp:meshTileAmp}});
- meshPictures.clear();meshSeedBound=game.seed;meshStroke=null;meshSaveDirty=false;meshSaveSkipped=false;
+ meshPictures.clear();meshSeedBound=game.seed;meshStroke=null;meshSaveDirty=false;
  const ok=meshNormalizeSave(sv);
  if(ok){meshCore.decode(ok.o);meshId=ok.id;meshRev=ok.rev;game.meshMineV1=ok;}
  else{meshId=Date.now().toString(36)+Math.floor(Math.random()*1e9).toString(36);meshRev=0;game.meshMineV1={v:1,id:meshId,rev:0,o:''};}
@@ -56,8 +59,19 @@ function meshPrepareSave(){
  const sv=game.meshMineV1;
  if(!sv||sv.id!==meshId||meshSeedBound!==game.seed)return;
  const o=meshCore.encode();
- if(o.length>1.5e6){meshSaveSkipped=true;return;} // keep the last good field; tiles stay authoritative
- meshRev++;game.meshMineV1={v:1,id:meshId,rev:meshRev,o};meshSaveDirty=false;meshSaveSkipped=false;
+ // Tiles and their surface are written together or not at all: a save that cannot hold the
+ // surface fails as a whole, and the previous save stays as it was.
+ if(o.length>MESH_SAVE_MAX)throw Error('mesh surface too large to save');
+ meshRev++;game.meshMineV1={v:1,id:meshId,rev:meshRev,o};meshSaveDirty=false;
+}
+// Called by saveGame with the outcome of the write. A failed write leaves the stored save
+// untouched (terrain and rewards of the last good save); the player is told, also on silent
+// autosaves, and the next save tries again with the full state.
+function meshSaveResult(ok,e){
+ if(ok){if(meshSaveFail){meshSaveFail=null;flash('저장이 복구됐어요');}return;}
+ const first=!meshSaveFail;
+ meshSaveFail={count:(meshSaveFail?meshSaveFail.count:0)+1,reason:String(e&&e.message||e).slice(0,120)};
+ if(first||performance.now()-meshSaveFailNoticeAt>20000){meshSaveFailNoticeAt=performance.now();flash('저장 실패: 직전 저장을 그대로 두었어요. 메뉴에서 파일로 내보내세요.');}
 }
 function meshSolidPoint(x,y){
  const tx=Math.floor(x),ty=Math.floor(y),t=tile(tx,ty);
@@ -120,28 +134,81 @@ function meshUnstick(){
   }
  }
 }
-// Rope: a dug shaft has no square walls, so the straight line above the miner can graze a
-// bulge that a tile shaft never had. When no anchor is found, look for one from a spot a short
-// sidestep away (the way there must be open) and take that step as the rope goes taut.
-function findRopeAnchor(ignoreActive=false){
- const found=meshBaseRopeAnchor(ignoreActive);
- if(found||!meshOn()||paused||!p||(rope.active&&!ignoreActive))return found;
- const x0=p.x;
- for(const dx of [-.1,.1,-.2,.2,-.3,.3,-.4,.4,-.5,.5]){
-  let open=true;
-  for(let s=.05;s<=Math.abs(dx)+1e-9;s+=.05)if(meshCollides(x0+Math.sign(dx)*s,p.y)){open=false;break;}
-  if(!open)continue;
-  let anchor=null;p.x=x0+dx;
-  try{anchor=meshBaseRopeAnchor(ignoreActive);}finally{p.x=x0;}
-  if(anchor)return {...anchor,meshX:x0+dx};
+// Rope on the mesh. Three separate questions, each asked of the same surface that is drawn
+// and collided with: can the body travel the path, does the cable cross rock, and is there
+// still rock where the rope touches.
+const MESH_ROPE_CONTACT_R=.3;
+// Body path of a vertical pull, with the stepping rule the climb itself uses (straight up,
+// slipping sideways past the tip of a bulge), so the planned climb and the real one agree.
+function meshRopePath(x,y0,y1){
+ let y=y0;
+ if(meshCollides(x,y))return {ok:false,x,y};
+ while(y>y1+1e-9){
+  const d=-Math.min(.05,y-y1);
+  if(!meshCollides(x,y+d)){y+=d;continue;}
+  let slip=0;
+  for(let k=.04;k<=MESH_HEAD_SLIP+1e-9&&!slip;k+=.04)for(const side of [-1,1]){
+   if(!meshCollides(x+side*k,y)&&!meshCollides(x+side*k,y+d)){slip=side*k;break;}
+  }
+  if(!slip)return {ok:false,x,y};
+  x+=slip;y+=d;
+ }
+ return {ok:true,x,y};
+}
+// Cable: no rock between the miner's centre and the contact (the last 5% belongs to the contact).
+function meshRopeSight(faceX,faceY){
+ const sx=p.x,sy=p.y-PLAYER_CENTER_FROM_FEET;
+ for(let i=1;i<20;i++){const f=i/20;if(meshSolidPoint(sx+(faceX-sx)*f,sy+(faceY-sy)*f))return false;}
+ return true;
+}
+// Contact: the tile rule names a face point on the tile's edge; the rope really touches the
+// first rock from there towards the middle of the anchor tile.
+function meshRopeContact(x,y,faceX,faceY,up){
+ let dx=up?0:x+.5-faceX,dy=up?-1:y+.5-faceY;const len=Math.hypot(dx,dy)||1;dx/=len;dy/=len;
+ for(let d=0;d<=1.05;d+=.04){
+  const cx=faceX+dx*d,cy=faceY+dy*d;
+  if(meshSolidPoint(cx,cy))return {faceX:cx-dx*.02,faceY:cy-dy*.02};
  }
  return null;
 }
-function meshRopeSettle(){
- const a=rope.active&&rope.anchor;
- if(!a||a.meshX===undefined)return;
- if(!meshCollides(a.meshX,p.y)){p.x=a.meshX;p.vx=0;}
- delete a.meshX;
+function meshRopeSupport(a){
+ let hits=0,n=0;
+ for(let iy=-6;iy<=6;iy++)for(let ix=-6;ix<=6;ix++){
+  if(ix*ix+iy*iy>36)continue;n++;
+  if(meshSolidPoint(a.faceX+ix*MESH_ROPE_CONTACT_R/6,a.faceY+iy*MESH_ROPE_CONTACT_R/6))hits++;
+ }
+ return {hits,n};
+}
+// The rope holds while rock is left at its contact and lets go the tick it is gone, whatever
+// is left of the anchor tile elsewhere.
+function meshRopeHolds(a){
+ if(!a)return false;
+ if(!a.contact){ // anchors made by tile rules (aimed shots, surface exits): put them on the real surface once
+  const c=meshRopeContact(a.x,a.y,a.faceX,a.faceY,false);
+  if(!c)return false;
+  a.faceX=c.faceX;a.faceY=c.faceY;a.contact=true;
+ }
+ return meshRopeSupport(a).hits>0;
+}
+function meshFindRopeAnchor(ignoreActive){
+ if(paused||!p||(rope.active&&!ignoreActive))return null;
+ const nearestExit=ropeSurfaceExitPlan();
+ if(nearestExit&&p.y>nearestExit.exitY+.15)return {...nearestExit.anchor,targetY:nearestExit.exitY,surfaceExitPlan:nearestExit};
+ const foot=p.y;
+ for(let rise=9;rise>=3;rise--){
+  const y=Math.floor(foot-rise),targetY=y+2.05;if(targetY>foot-1.05||y<0)continue;
+  const path=meshRopePath(p.x,foot,targetY);if(!path.ok)continue;
+  const c=Math.floor(path.x);
+  for(let off=0;off<=2;off++)for(const side of off===0?[0]:[-1,1]){
+   const x=c+off*side,t=tile(x,y);if(!solid(t)||t==='bedrock')continue;
+   const contact=meshRopeContact(x,y,off===0?path.x:x+(side<0?1.02:-.02),y+1.01,off===0);
+   if(!contact||Math.hypot(contact.faceX-p.x,contact.faceY-(foot-PLAYER_CENTER_FROM_FEET))>11.4)continue;
+   if(!meshRopeSight(contact.faceX,contact.faceY))continue;
+   return {x,y,faceX:contact.faceX,faceY:contact.faceY,targetY,contact:true};
+  }
+ }
+ const exit=ropeSurfaceExitPlan();
+ return exit?{...exit.anchor,targetY:exit.exitY,surfaceExitPlan:exit}:null;
 }
 function meshHand(){return {x:p.x,y:p.y-PLAYER_CENTER_FROM_FEET};}
 function meshPointerWorld(){
@@ -308,6 +375,9 @@ function meshAfterTile(x,y,t,old){
  if(!meshOn())return;
  const filled=!!t&&MESH_KINDS.has(t);
  meshCore.afterTileChange(x,y,filled);meshSaveDirty=true;
+ for(let cj=Math.floor((y-2)/meshCore.CH);cj<=Math.floor((y+2)/meshCore.CH);cj++)for(let ci=Math.floor((x-2)/meshCore.CH);ci<=Math.floor((x+2)/meshCore.CH);ci++){
+  const pic=meshPictures.get(cj*meshCore.CX+ci);if(pic)pic.rockStale=true;
+ }
  if(!t&&old&&MESH_KINDS.has(old)&&meshBreakingKey!==key(x,y)&&meshCore.tileFrac(x,y)>=.3){
   meshCore.carve({ax:x+.5,ay:y+.5,R:.78,inner:.5,force:true,factorOf:(tx,ty)=>(tx===x&&ty===y)||!tile(tx,ty)?1:0});
  }
@@ -334,6 +404,53 @@ function meshOver(c,a){
  const mix=(s,d)=>Math.round(s*al+d*(1-al));
  return (255<<24|mix((a>>>16)&255,(c>>>16)&255)<<16|mix((a>>>8)&255,(c>>>8)&255)<<8|mix(a&255,c&255))>>>0;
 }
+// Rock is painted from world texel coordinates (16 texels a tile), never from a repeated tile
+// picture: strata, seams, joints and speckles run on across tiles and chunks. Only the colours
+// are read from the tile art, so the mesh keeps the game's palette.
+const meshPalettes=new Map();
+function meshLum(c){return (c&255)*.3+((c>>>8)&255)*.59+((c>>>16)&255)*.11;}
+function meshPalette(kind){
+ let pal=meshPalettes.get(kind);if(pal)return pal;
+ const px=meshTexels(kind,0),count=new Map();
+ for(let i=kind==='grass'||kind==='snow'?96:0;i<256;i++)count.set(px[i],(count.get(px[i])||0)+1);
+ const ranked=[...count.entries()].sort((a,b)=>b[1]-a[1]),base=ranked[0][0],lb=meshLum(base);
+ const darker=ranked.filter(e=>e[1]>=4&&meshLum(e[0])<lb-5).map(e=>e[0]).sort((a,b)=>meshLum(b)-meshLum(a));
+ const lighter=ranked.filter(e=>e[1]>=4&&meshLum(e[0])>lb+5).map(e=>e[0]);
+ pal={base,seam:darker.length?darker[0]:meshShade(base,.84,0),mark:darker.length?darker[darker.length-1]:meshShade(base,.7,0),light:lighter.length?lighter[0]:meshShade(base,1.06,5)};
+ if(kind==='grass'){const top=px[1*16+8],low=px[3*16+8];pal.capLight=top;pal.capDark=meshLum(low)<meshLum(top)?low:meshShade(top,.78,0);}
+ meshPalettes.set(kind,pal);return pal;
+}
+// colours an ore tile adds on top of its host rock, darkest first
+function meshOrePalette(kind){
+ const k='ore:'+kind;let pal=meshPalettes.get(k);if(pal)return pal;
+ const host=new Set();for(const h of ['stone','dirt'])for(let v=0;v<4;v++)for(const c of meshTexels(h,v))host.add(c);
+ const own=new Map();for(let v=0;v<4;v++)for(const c of meshTexels(kind,v))if(!host.has(c))own.set(c,(own.get(c)||0)+1);
+ const list=[...own.entries()].filter(e=>e[1]>=3).map(e=>e[0]).sort((a,b)=>meshLum(a)-meshLum(b));
+ pal=list.length?{dark:list[0],mid:list[list.length>>1],light:list[list.length-1]}:null;
+ meshPalettes.set(k,pal);return pal;
+}
+function meshRockTexel(kind,gx,gy){
+ const core=meshCore,pal=meshPalette(kind==='grass'?'dirt':kind),stone=kind==='stone';
+ // bedding: layers a few texels thick that rise and dip gently across the whole mine
+ const s=gy+core.vnoise(gx*.021,gy*.034,311)*6+core.vnoise(gx*.083,gy*.061,312)*2.2,th=stone?9:7;
+ const layer=Math.floor(s/th),row=s-layer*th;
+ let c=core.vnoise(layer,3,313)>.4?pal.light:pal.base;
+ if(row<1&&core.vnoise(gx*.11,layer*5.7,314)>-.15)c=pal.seam;
+ else if(stone){
+  const cell=Math.floor((gx+layer*5)/11);
+  if(core.vnoise(cell*1.7,layer*2.3,316)>.15&&gx===cell*11-layer*5+Math.floor((core.vnoise(cell,layer,315)*.5+.5)*11))c=pal.seam;
+ }
+ const h=core.vnoise(gx,gy,317);
+ if(h>.93)c=pal.mark;else if(h<-.955)c=pal.light;
+ else if(!stone&&core.vnoise(gx>>1,gy,318)>.9)c=pal.mark;
+ return c;
+}
+// Ore sits in the rock as blobs laid out in world texels, so neighbouring ore tiles read as one vein.
+function meshOreBlob(gx,gy){return meshCore.vnoise(gx*.19,gy*.19,331)+meshCore.vnoise(gx*.41+5,gy*.41+9,332)*.35>.26;}
+function meshOreNugget(gx,gy,tx,ty){ // every ore tile shows at least one nugget
+ const cx=tx*16+4+Math.floor((meshCore.vnoise(tx,ty,333)*.5+.5)*8),cy=ty*16+4+Math.floor((meshCore.vnoise(tx,ty,334)*.5+.5)*8);
+ const ax=Math.abs(gx-cx),ay=Math.abs(gy-cy);return (ax<=2&&ay<=1)||(ax<=1&&ay<=2);
+}
 function meshPaint(ci,cj,pic){
  const t0=performance.now(),core=meshCore,CH=core.CH,size=CH*MESH_TEX+2,n=CH+2,x0=ci*CH,y0=cj*CH;
  if(!meshBufD||meshBufD.length!==size*size){meshBufD=new Float32Array(size*size);meshBufDmg=new Float32Array(size*size);}
@@ -345,24 +462,48 @@ function meshPaint(ci,cj,pic){
   amps[ty*n+tx]=meshTileAmp(x,y);
  }
  const out=new Uint32Array(pic.img.data.buffer),W16=CH*MESH_TEX;
+ // The rock colour of a texel only changes when tiles change, so it is kept with the picture;
+ // a repaint while digging only redoes the outline, the rim and the cracks.
+ if(!pic.rock||pic.rockStale){if(!pic.rock)pic.rock=new Uint32Array(W16*W16);else pic.rock.fill(0);pic.rockStale=false;}
+ const rock=pic.rock;
  for(let ty=0;ty<W16;ty++){
   const ly=ty>>4,gy=y0*16+ty;
   for(let tx=0;tx<W16;tx++){
    const o=(ty+1)*size+tx+1,q=ty*W16+tx;
    if(meshBufD[o]<128){out[q]=0;continue;}
    const lx=tx>>4,gx=x0*16+tx,home=(ly+1)*n+lx+1,amp=amps[home];
-   let kind=kinds[home];
-   const art=kind?meshArt(kind):null;
-   if(amp>0&&!art){
+   let c=rock[q];
+   if(!c){
+   let kind=kinds[home],kx=x0+lx,ky=y0+ly;
+   if(amp>0){
     // strata bend: pick the rock from a gently displaced point so layers meet in curves
-    const kx=Math.floor((gx+.5)/16+core.vnoise(gx*.045,gy*.045,301)*.32*amp),ky=Math.floor((gy+.5)/16+core.vnoise(gx*.045+31,gy*.045+57,302)*.32*amp);
-    const far=kinds[(ky-y0+1)*n+kx-x0+1];
-    if(far&&!duriOreVisualForTile(far,0,0))kind=far;
+    const fx=Math.floor((gx+.5)/16+core.vnoise(gx*.045,gy*.045,301)*.32*amp),fy=Math.floor((gy+.5)/16+core.vnoise(gx*.045+31,gy*.045+57,302)*.32*amp);
+    const far=kinds[(fy-y0+1)*n+fx-x0+1];
+    if(far&&!(kind&&duriOreVisualForTile(kind,0,0))&&!duriOreVisualForTile(far,0,0)){kind=far;kx=fx;ky=fy;}
    }
    if(!kind){for(const d of [-n,1,n,-1,-n-1,-n+1,n+1,n-1]){if(kinds[home+d]&&!duriOreVisualForTile(kinds[home+d],0,0)){kind=kinds[home+d];break;}}}
    if(!kind)kind='stone';
-   let c=meshTexels(kind,((x0+lx)*3+(y0+ly)*7)&3)[(ty&15)*16+(tx&15)];
-   if(art&&kind===kinds[home])c=meshOver(c,art[(ty&15)*16+(tx&15)]);
+   const ore=ORES.has(kind)||kind==='relic',host=ore?(meshHostRock(kx,ky)||'stone'):kind;
+   c=meshRockTexel(host,gx,gy);
+   if(ore){
+    const art=meshArt(kind);
+    if(art){
+     // detailed ore art: a pocket with a ragged edge inside the rock, not a square block
+     const a=art[(ty&15)*16+(tx&15)];
+     if(kind==='relic'||Math.hypot((tx&15)-7.5,(ty&15)-7.5)+core.vnoise(gx*.31,gy*.31,341)*2.2<7.1)c=meshOver(c,a);
+    }else{
+     const pal=meshOrePalette(kind),inTile=(u,v)=>meshOreBlob(u,v)||meshOreNugget(u,v,kx,ky);
+     if(pal&&inTile(gx,gy))c=!inTile(gx,gy-1)||!inTile(gx-1,gy)?pal.light:!inTile(gx+1,gy)||!inTile(gx,gy+1)?pal.dark:pal.mid;
+    }
+   }
+   rock[q]=c;
+   }
+   if(kinds[home]==='grass'){
+    // turf follows the real surface: a green cap wherever grass rock meets the air above
+    let depth=9;for(let k=1;k<=4&&depth>8;k++)if(core.sample((gx+.5)/16,(gy-k+.5)/16)<128)depth=k-1;
+    const pal=meshPalette('grass');
+    if(depth<2)c=pal.capLight;else if(depth===2||(depth===3&&core.vnoise(gx,7,343)>0))c=pal.capDark;
+   }
    // pixel-art rim: lit from above, shaded on the other faces
    if(meshBufD[o-size]<128)c=meshShade(c,1.12,26);
    else if(meshBufD[o+size]<128||meshBufD[o-1]<128||meshBufD[o+1]<128)c=meshShade(c,.62,0);
@@ -383,20 +524,81 @@ function meshDrawWorld(){
  const core=meshCore,CH=core.CH,span=CH*T;
  // tile art arrives after the first frames: repaint once the atlases are in
  const art=(terrainOreAtlasReady?1:0)|(stationAtlasReady?2:0)|(Object.values(duriOreImages).every(i=>i.complete)?4:0);
- if(art!==meshArtState){meshArtState=art;meshTexelCache.clear();meshArtTexels.clear();for(const pic of meshPictures.values())pic.dirty=true;}
+ if(art!==meshArtState){meshArtState=art;meshTexelCache.clear();meshArtTexels.clear();meshPalettes.clear();for(const pic of meshPictures.values()){pic.dirty=true;pic.rockStale=true;}}
  for(const c of core.takeDirty()){const pic=meshPictures.get(c);if(pic)pic.dirty=true;}
  const c0=Math.max(0,Math.floor(camera.x/span)),c1=Math.min(core.CX-1,Math.floor((camera.x+viewW)/span));
  const r0=Math.max(0,Math.floor(camera.y/span)),r1=Math.min(core.CY-1,Math.floor((camera.y+viewH)/span));
- let budget=12;
- for(let cj=r0;cj<=r1;cj++)for(let ci=c0;ci<=c1;ci++){
-  const id=cj*core.CX+ci;let pic=meshPictures.get(id);
+ // Painting is spread over frames: pictures being dug are redone at once, new ones as far as
+ // the frame's time allows (a far jump shows flat rock for a frame or two), and one picture
+ // just outside the view is prepared per frame so walking never waits for paint.
+ const t0=performance.now();let budget=12,fresh=0;
+ const picture=id=>{let pic=meshPictures.get(id);
   if(!pic){const canvas=document.createElement('canvas');canvas.width=canvas.height=CH*MESH_TEX;const g=canvas.getContext('2d');
-   pic={canvas,ctx:g,img:g.createImageData(CH*MESH_TEX,CH*MESH_TEX),dirty:true,fresh:true,seen:0};meshPictures.set(id,pic);}
-  if(pic.dirty&&(pic.fresh||budget>0)){meshPaint(ci,cj,pic);pic.fresh=false;budget--;}
+   pic={canvas,ctx:g,img:g.createImageData(CH*MESH_TEX,CH*MESH_TEX),dirty:true,fresh:true,seen:0,rock:null,rockStale:false};meshPictures.set(id,pic);}
+  return pic;};
+ for(let cj=r0;cj<=r1;cj++)for(let ci=c0;ci<=c1;ci++){
+  const pic=picture(cj*core.CX+ci);
+  if(pic.dirty){
+   if(pic.fresh){if(fresh<2||performance.now()-t0<9){meshPaint(ci,cj,pic);pic.fresh=false;fresh++;}}
+   else if(budget>0){meshPaint(ci,cj,pic);budget--;}
+  }
   pic.seen=frame;
-  ctx.drawImage(pic.canvas,Math.round(ci*span-camera.x),Math.round(cj*span-camera.y),span,span);
+  if(pic.fresh)meshPlaceholder(ci,cj);
+  else ctx.drawImage(pic.canvas,Math.round(ci*span-camera.x),Math.round(cj*span-camera.y),span,span);
+ }
+ if(!fresh&&performance.now()-t0<4){
+  ring:for(let cj=Math.max(0,r0-1);cj<=Math.min(core.CY-1,r1+1);cj++)for(let ci=Math.max(0,c0-1);ci<=Math.min(core.CX-1,c1+1);ci++){
+   if(cj>=r0&&cj<=r1&&ci>=c0&&ci<=c1)continue;
+   const pic=picture(cj*core.CX+ci);pic.seen=frame;
+   if(pic.fresh){meshPaint(ci,cj,pic);pic.fresh=false;break ring;}
+  }
  }
  if(meshPictures.size>260)for(const [id,pic] of meshPictures)if(frame-pic.seen>600)meshPictures.delete(id);
+}
+function meshPlaceholder(ci,cj){
+ const CH=meshCore.CH;
+ for(let ty=0;ty<CH;ty++)for(let tx=0;tx<CH;tx++){
+  const x=ci*CH+tx,y=cj*CH+ty,t=tile(x,y);if(!t||!meshCarvable(x,y,t))continue;
+  const c=meshPalette(ORES.has(t)||t==='relic'?(meshHostRock(x,y)||'stone'):t==='grass'?'dirt':t).base;
+  ctx.fillStyle=`rgb(${c&255},${(c>>>8)&255},${(c>>>16)&255})`;ctx.fillRect(Math.round(x*T-camera.x),Math.round(y*T-camera.y),T,T);
+ }
+}
+// Fog of the mine without the tile grid. The explored set and the sight rule are untouched:
+// every cell the tile rule hides stays fully covered (the soft edge only eats into the visible
+// disc), and remembered rock is drawn as a soft silhouette instead of framed squares.
+let meshFogCanvas=null,meshFogCells=null;
+function meshDrawFog(fade){
+ const fx0=Math.floor(camera.x/T)-1,fy0=Math.floor(camera.y/T)-1,cols=Math.ceil(viewW/T)+3,rows=Math.ceil(viewH/T)+3;
+ if(!meshFogCanvas){meshFogCanvas=document.createElement('canvas');meshFogCells=document.createElement('canvas');}
+ const fw=Math.ceil(viewW),fh=Math.ceil(viewH);
+ if(meshFogCanvas.width!==fw||meshFogCanvas.height!==fh){meshFogCanvas.width=fw;meshFogCanvas.height=fh;}
+ if(meshFogCells.width!==cols||meshFogCells.height!==rows){meshFogCells.width=cols;meshFogCells.height=rows;}
+ const cg=meshFogCells.getContext('2d'),img=cg.createImageData(cols,rows),px=new Uint32Array(img.data.buffer);
+ for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+  const x=fx0+i,y=fy0+j;
+  px[j*cols+i]=isExplored(x,y)?(bitRead(visionSolidBits,x,y)?0xff433526:0xff2b1d10):0xff180d05; // ABGR of #263543 / #101d2b / #050d18
+ }
+ cg.putImageData(img,0,0);
+ const g=meshFogCanvas.getContext('2d');
+ g.globalCompositeOperation='source-over';g.imageSmoothingEnabled=true;
+ g.drawImage(meshFogCells,.5,.5,cols-1,rows-1,(fx0+.5)*T-camera.x,(fy0+.5)*T-camera.y,(cols-1)*T,(rows-1)*T);
+ // sight: a round opening inside the visible disc; a hidden cell centre is farther than the
+ // radius, so its nearest corner is farther than radius-0.71 and nothing hidden is uncovered
+ const cx=(visionCache.cx+.5)*T-camera.x,cy=(visionCache.cy+.5)*T-camera.y,r1=Math.max(.5,visionCache.radius-.71)*T,r0=Math.max(0,r1-1.25*T);
+ const hole=g.createRadialGradient(cx,cy,r0,cx,cy,r1);hole.addColorStop(0,'#000f');hole.addColorStop(1,'#0000');
+ g.globalCompositeOperation='destination-out';g.fillStyle=hole;g.beginPath();g.arc(cx,cy,r1,0,Math.PI*2);g.fill();
+ ctx.save();ctx.globalAlpha=fade;ctx.drawImage(meshFogCanvas,0,0);ctx.restore();
+}
+// Touch: the finger hides the spot being dug, so show it enlarged beside the finger.
+function meshDrawLoupe(sx,sy){
+ if(!meshPtr||!meshPtr.touch||!holdTarget||viewW<320||viewH<310)return;
+ const x=Math.max(48,Math.min(viewW-48,sx+(sx<viewW/2?84:-84))),y=Math.max(104,sy-87);
+ ctx.save();ctx.translate(x,y);ctx.beginPath();ctx.arc(0,0,39,0,Math.PI*2);
+ ctx.save();ctx.clip();ctx.imageSmoothingEnabled=false;
+ ctx.drawImage(cv,(sx-20)*dpr,(sy-20)*dpr,40*dpr,40*dpr,-40,-40,80,80);
+ ctx.restore();ctx.strokeStyle='#172630';ctx.lineWidth=4;ctx.stroke();ctx.strokeStyle='#ffdf94';ctx.lineWidth=1.6;ctx.stroke();
+ ctx.fillStyle='#fff0a8';ctx.fillRect(-1,-1,3,3);
+ ctx.restore();
 }
 function meshDrawWire(){
  if(!meshWire)return;
@@ -427,6 +629,7 @@ function meshDrawAim(){
    ctx.strokeText(label,sx,ly);ctx.fillStyle=meshCrack.stage>=3?'#ffb86b':'#fff4d8';ctx.fillText(label,sx,ly);
   }
   ctx.restore();
+  if(aim.source==='pointer'&&!aim.hover)meshDrawLoupe(sx,sy);
  }
  if(invalidReach&&invalidReach.life>0){
   const sx=Math.round(invalidReach.x*T-camera.x),sy=Math.round(invalidReach.y*T-camera.y);
@@ -439,7 +642,7 @@ for(const ev of ['pointerup','pointercancel','pointerleave'])cv.addEventListener
 // QA/debug handle (mirrors window.__sandstarDebug): read-only probes plus the wireframe toggle.
 window.__sandstarMesh={
  state:()=>({enabled:meshEnabled,on:!!game&&!!p&&meshOn(),id:meshId,rev:meshRev,overrides:meshCore?meshCore.overrideCount():0,
-  saveDirty:meshSaveDirty,saveSkipped:meshSaveSkipped,savedBytes:game?.meshMineV1?.o?.length||0,pictures:meshPictures.size,crack:meshCrack.stage,stats:{...meshStats}}),
+  saveDirty:meshSaveDirty,saveFail:meshSaveFail?{...meshSaveFail}:null,savedBytes:game?.meshMineV1?.o?.length||0,pictures:meshPictures.size,crack:meshCrack.stage,stats:{...meshStats}}),
  sample:(x,y)=>meshOn()?meshCore.sample(x,y):null,
  solid:(x,y)=>meshOn()?meshSolidPoint(x,y):null,
  frac:(x,y)=>meshOn()?meshCore.tileFrac(x,y):null,
@@ -448,5 +651,6 @@ window.__sandstarMesh={
  aim:()=>meshOn()?meshAim():null,
  toScreen:(x,y)=>({x:x*T-camera.x,y:y*T-camera.y}),
  wire:on=>{meshWire=!!on;return meshWire;},
+ rope:{path:(x,y0,y1)=>meshOn()?meshRopePath(x,y0,y1):null,sight:(x,y)=>meshOn()?meshRopeSight(x,y):null,support:a=>meshOn()?meshRopeSupport(a):null,holds:a=>meshOn()?meshRopeHolds({...a}):null},
  setEnabled:on=>{meshEnabled=!!on;return meshEnabled;},
 };

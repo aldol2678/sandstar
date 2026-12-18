@@ -7,7 +7,8 @@ const lib = require('./lib.cjs');
 
 const [baseUrl, meshUrl, out] = [process.argv[2], process.argv[3], process.argv[4] || '.'];
 const only = process.argv[5] ? process.argv[5].split(',') : null;
-const SAVE_KEY = 'sandstar-p1-world-v1:official-m25d';
+// the tile build saves under the official key; the mesh lab build reads it as a copy and writes only its own key
+const BASE_KEY = 'sandstar-p1-world-v1:official-m25d', LAB_KEY = 'sandstar-p1-world-v1:mesh-lab-v1';
 fs.mkdirSync(out, { recursive: true });
 const lines = [], results = [];
 const say = s => { lines.push(s); console.log(s); };
@@ -278,17 +279,17 @@ const SECTIONS = {
 
   // M7: save compatibility in every direction
   async save(browser) {
-    const play = async (s, ox) => {
+    const play = async (s, ox, key) => {
       const page = s.page;
       await teleport(page, ox + .5, 78);
       for (const [x, y] of [[ox + 1.5, 78.5], [ox + 1.0, 79.0], [ox - .5, 78.5]]) { const n = (await get(page)).mined; await holdAt(page, x, y, 1500, async () => (await get(page)).mined > n); }
       await page.evaluate(() => window.__sandstarDebug.save());
       await page.waitForTimeout(200);
-      return page.evaluate(k => localStorage.getItem(k), SAVE_KEY);
+      return page.evaluate(k => localStorage.getItem(k), key);
     };
-    const load = async (url, save) => {
+    const load = async (url, save, key) => {
       const ctx = await lib.open(browser, url, 'pc');
-      await ctx.context.addInitScript(({ k, v }) => { if (!sessionStorage.getItem('mesh-qa-fixture')) { localStorage.setItem(k, v); sessionStorage.setItem('mesh-qa-fixture', '1'); } }, { k: SAVE_KEY, v: save });
+      await ctx.context.addInitScript(({ k, v }) => { if (!sessionStorage.getItem('mesh-qa-fixture')) { localStorage.setItem(k, v); sessionStorage.setItem('mesh-qa-fixture', '1'); } }, { k: key, v: save });
       await ctx.page.reload({ waitUntil: 'load' });
       await ctx.page.waitForFunction(() => !!window.__sandstarTitleP0);
       await lib.continueWorld(ctx.page);
@@ -302,10 +303,10 @@ const SECTIONS = {
 
     // 1. a save made by the tile build opens in the mesh build
     const b = await lib.freshMine(browser, baseUrl, 'pc');
-    const baseSave = await play(b, 60), baseSum = await summary(b.page);
+    const baseSave = await play(b, 60, BASE_KEY), baseSum = await summary(b.page);
     await b.context.close();
     check('save', 'the tile build writes no mesh field', !('meshMineV1' in JSON.parse(baseSave)), `${baseSave.length} chars`);
-    const a = await load(meshUrl, baseSave);
+    const a = await load(meshUrl, baseSave, BASE_KEY);
     const aSum = await summary(a.page), aMesh = await mesh(a.page);
     check('save', 'old tile save loads in the mesh build with the same progress', j(aSum) === j(baseSum) && aMesh.on, `mined ${aSum.mined}, edits ${aSum.edits}, mesh on ${aMesh.on}${j(aSum) === j(baseSum) ? '' : ' :: ' + j(baseSum) + ' vs ' + j(aSum)}`);
     await teleport(a.page, 60.5, 78);
@@ -313,15 +314,19 @@ const SECTIONS = {
     const holes = await a.page.evaluate(() => { const d = window.__sandstarDebug, m = window.__sandstarMesh; let n = 0, open = 0; for (let y = 78; y <= 80; y++) for (let x = 58; x <= 63; x++) if (!d.tile(x, y)) { n++; if (!m.solid(x + .5, y + .5)) open++; } return { n, open }; });
     check('save', 'holes from the old save are open in the mesh and the miner is not stuck', !stuck && holes.n >= 3 && holes.open === holes.n, j(holes));
     check('save', 'no errors loading the old save', a.problems.length === 0, j(a.problems.slice(0, 3)));
+    // the copy: saving in the mesh build leaves the official save byte-identical and writes the lab key
+    await a.page.evaluate(() => window.__sandstarDebug.save()); await a.page.waitForTimeout(200);
+    const copy = await a.page.evaluate(([o, l]) => ({ official: localStorage.getItem(o), lab: localStorage.getItem(l) }), [BASE_KEY, LAB_KEY]);
+    check('save', 'the mesh build never writes the official save: it stays byte-identical, the lab key gets the copy', copy.official === baseSave && !!copy.lab && !!JSON.parse(copy.lab).meshMineV1, `official ${copy.official?.length} chars, lab ${copy.lab?.length} chars`);
     await a.context.close();
 
     // 2. mesh save -> reload in the mesh build
     const m = await lib.freshMine(browser, meshUrl, 'pc');
-    const meshSave = await play(m, 60), meshSum = await summary(m.page), before = await probe(m.page, 60), st0 = await mesh(m.page);
+    const meshSave = await play(m, 60, LAB_KEY), meshSum = await summary(m.page), before = await probe(m.page, 60), st0 = await mesh(m.page);
     await m.context.close();
     const parsed = JSON.parse(meshSave);
-    check('save', 'the mesh build keeps the save key and adds one field', parsed.meshMineV1 && parsed.meshMineV1.v === 1 && typeof parsed.meshMineV1.o === 'string' && Object.keys(parsed.edits).length === meshSum.edits, `meshMineV1.o ${parsed.meshMineV1?.o?.length} chars of ${meshSave.length}, edits ${Object.keys(parsed.edits).length}`);
-    const m2 = await load(meshUrl, meshSave);
+    check('save', 'the mesh build saves under its own lab key and adds one field', parsed.meshMineV1 && parsed.meshMineV1.v === 1 && typeof parsed.meshMineV1.o === 'string' && Object.keys(parsed.edits).length === meshSum.edits, `meshMineV1.o ${parsed.meshMineV1?.o?.length} chars of ${meshSave.length}, edits ${Object.keys(parsed.edits).length}`);
+    const m2 = await load(meshUrl, meshSave, LAB_KEY);
     const after = await probe(m2.page, 60), st1 = await mesh(m2.page), m2Sum = await summary(m2.page);
     const diff = before && after ? before.filter((v, i) => v !== after[i]).length : -1;
     check('save', 'the dug surface comes back exactly after save and reload', diff === 0 && st1.overrides === st0.overrides && j(m2Sum) === j(meshSum), `${before?.length} sample points, ${diff} differ, overrides ${st0.overrides} -> ${st1.overrides}`);
@@ -329,17 +334,17 @@ const SECTIONS = {
     await m2.context.close();
 
     // 3. mesh save -> the tile build (rollback), then back again
-    const back = await load(baseUrl, meshSave);
+    const back = await load(baseUrl, meshSave, BASE_KEY);
     const backSum = await summary(back.page);
-    check('save', 'a mesh save opens in the tile build with the same progress (rollback)', j(backSum) === j(meshSum) && back.problems.length === 0, `mined ${backSum.mined}, edits ${backSum.edits}, problems ${j(back.problems.slice(0, 2))}`);
+    check('save', 'a lab save copied to the official key opens in the tile build with the same progress', j(backSum) === j(meshSum) && back.problems.length === 0, `mined ${backSum.mined}, edits ${backSum.edits}, problems ${j(back.problems.slice(0, 2))}`);
     await teleport(back.page, 62.5, 78);
     const n0 = (await get(back.page)).mined;
     await holdAt(back.page, 63.5, 78.5, 1500, async () => (await get(back.page)).mined > n0);
     await back.page.evaluate(() => window.__sandstarDebug.save()); await back.page.waitForTimeout(200);
-    const resaved = await back.page.evaluate(k => localStorage.getItem(k), SAVE_KEY), resavedSum = await summary(back.page);
+    const resaved = await back.page.evaluate(k => localStorage.getItem(k), BASE_KEY), resavedSum = await summary(back.page);
     await back.context.close();
     note('save', 'what the tile build does with the extra field when it saves', 'meshMineV1' in JSON.parse(resaved) ? 'kept as is' : 'dropped');
-    const again = await load(meshUrl, resaved);
+    const again = await load(meshUrl, resaved, BASE_KEY);
     const againSum = await summary(again.page), againMesh = await mesh(again.page);
     await teleport(again.page, 62.5, 78);
     const agree = await again.page.evaluate(() => { const d = window.__sandstarDebug, m = window.__sandstarMesh; let bad = 0; for (let y = 76; y <= 82; y++) for (let x = 56; x <= 66; x++) { const t = d.tile(x, y); if (!t && m.frac(x, y) >= .5 && m.solid(x + .5, y + .5)) bad++; } const g = d.get(); return { bad, stuck: d.collides(g.x, g.y) }; });
@@ -347,16 +352,16 @@ const SECTIONS = {
     await again.context.close();
 
     // 4. kill switch with a mesh save
-    const off = await load(meshUrl + '?mesh=0', meshSave);
+    const off = await load(meshUrl + '?mesh=0', meshSave, LAB_KEY);
     const offSum = await summary(off.page), offMesh = await mesh(off.page);
     await off.page.evaluate(() => window.__sandstarDebug.save()); await off.page.waitForTimeout(200);
-    const offSaved = JSON.parse(await off.page.evaluate(k => localStorage.getItem(k), SAVE_KEY));
+    const offSaved = JSON.parse(await off.page.evaluate(k => localStorage.getItem(k), LAB_KEY));
     check('save', '?mesh=0 loads a mesh save as plain tiles and keeps the stored surface untouched', j(offSum) === j(meshSum) && offMesh.on === false && offSaved.meshMineV1?.o === parsed.meshMineV1.o && off.problems.length === 0, `on ${offMesh.on}, field kept ${offSaved.meshMineV1?.o === parsed.meshMineV1.o}`);
     await off.context.close();
 
     // 5. a damaged mesh field never blocks the tile save
     const broken = JSON.parse(meshSave); broken.meshMineV1 = { v: 1, id: broken.meshMineV1.id, rev: 3, o: 'AAAA????not-a-field' };
-    const br = await load(meshUrl, JSON.stringify(broken));
+    const br = await load(meshUrl, JSON.stringify(broken), LAB_KEY);
     const brSum = await summary(br.page), brMesh = await mesh(br.page);
     check('save', 'a damaged mesh field is ignored and the tile save still loads', j(brSum) === j(meshSum) && brMesh.on && br.problems.length === 0, `overrides ${brMesh.overrides}, problems ${j(br.problems.slice(0, 2))}`);
     await br.context.close();

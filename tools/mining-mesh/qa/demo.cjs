@@ -1,12 +1,14 @@
-// Before/after capture for the mining mesh: the same save (seed 12345, standing at X46) and the
+// Before/after capture for the mining mesh: the same save (seed 123456 unless MESH_DEMO_SEED is
+// set, standing at X46) and the
 // same raw pointer/touch input are replayed on the baseline build and on the --mesh build.
 // Usage: node tools/mining-mesh/qa/demo.cjs <baseline-url> <mesh-url> <out-dir>
-// Output: <out>/<scene>-{before,after}.webm (+ .json with trim times) and milestone PNG frames.
+// Output: <out>/<scene>-{before,after}.webm (+ .json with trim times) and milestone PNG frames;
+// the mesh run also saves the first and the last frame with the isolines switched on.
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium, VIEW, open, enterMine, newWorld, continueWorld } = require('./lib.cjs');
 
-const T = 27, SEED = '12345', START = { x: 46.5, y: 78 };
+const T = 27, SEED = process.env.MESH_DEMO_SEED || '123456', START = { x: 46.5, y: 78 };
 
 // world point -> page point, valid while the camera rests on the standing player
 function toPage(view, player, x, y) {
@@ -27,14 +29,20 @@ const SCENES = {
     await hold(47.0, 79.0, 1600);
   } },
   // the border between two tiles (X46|X47), then the protected column border (X45|X46),
-  // then one stroke dragged along the surface across the X48 chunk border
-  boundary: { mode: 'pc', async run({ page, hold, at, shot }) {
+  // then the chunk line at X48
+  boundary: { mode: 'pc', async run({ page, hold, shot }) {
     await hold(47.0, 78.5, 1500); await shot('a-border-46-47');
     await hold(46.0, 78.55, 1600); await shot('b-protected-45-46');
-    const from = await at(46.9, 78.85), to = await at(48.45, 78.6);
+    await hold(48.0, 78.45, 1500);
+  } },
+  // one stroke dragged diagonally down through the rock and back, without lifting
+  drag: { mode: 'pc', async run({ page, at, shot }) {
+    const from = await at(46.8, 78.1), to = await at(47.65, 79.05);
     await page.mouse.move(from.x, from.y); await page.waitForTimeout(200); await page.mouse.down();
-    for (let i = 1; i <= 40; i++) { await page.mouse.move(from.x + (to.x - from.x) * i / 40, from.y + (to.y - from.y) * i / 40); await page.waitForTimeout(60); }
-    await page.waitForTimeout(300); await page.mouse.up();
+    for (let i = 1; i <= 40; i++) { await page.mouse.move(from.x + (to.x - from.x) * i / 40, from.y + (to.y - from.y) * i / 40); await page.waitForTimeout(55); }
+    await shot('a-down');
+    for (let i = 39; i >= 0; i--) { await page.mouse.move(from.x + (to.x - from.x) * i / 40, from.y + (to.y - from.y) * i / 40); await page.waitForTimeout(40); }
+    await page.waitForTimeout(250); await page.mouse.up();
   } },
   // phone: the 8-way mining pad, down then down-right
   dpad: { mode: 'm390', async run({ page, context, shot }) {
@@ -86,12 +94,15 @@ async function capture(browser, url, storage, name, label, out) {
   const player = await page.evaluate(() => { const g = window.__sandstarDebug.get(); return { x: g.x, y: g.y }; });
   let n = 0;
   const shot = async tag => { await page.screenshot({ path: path.join(out, `${name}-${label}-${++n}-${tag}.png`) }); };
-  await shot('start');
+  const wire = async tag => { if (label !== 'after') return; await page.evaluate(() => window.__sandstarMesh.wire(true)); await page.waitForTimeout(200); await page.screenshot({ path: path.join(out, `${name}-${label}-${tag}-isolines.png`) }); await page.evaluate(() => window.__sandstarMesh.wire(false)); await page.waitForTimeout(100); };
+  await page.screenshot({ path: path.join(out, `${name}-${label}-start.png`) });
+  await wire('start');
   const begin = Date.now() - created;
   await scene.run({ page, context, at, hold, shot });
   await page.waitForTimeout(700);
   const end = Date.now() - created;
-  await shot('end');
+  await page.screenshot({ path: path.join(out, `${name}-${label}-end.png`) });
+  await wire('end');
   const result = await page.evaluate(() => { const g = window.__sandstarDebug.get(); return { x: g.x, y: g.y, mined: g.mined, edits: g.edits, inv: g.inv, seed: g.seed, mesh: window.__sandstarMesh ? window.__sandstarMesh.state() : null }; });
   const video = page.video();
   await context.close();
