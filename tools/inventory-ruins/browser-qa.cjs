@@ -52,7 +52,8 @@ let b;try{const base='http://127.0.0.1:'+server.address().port;
  if(touch)await f.locator('#equip').tap();else await f.locator('#equip').click();
  assert.deepEqual(await p.evaluate(()=>__qaDial.equipment()),{tool:'pickaxe',copper:3,save:'pickaxe'});
  await f.locator('#close').click();
- assert(await p.locator('#ss3DBoard').count()===0||!await p.locator('#ss3DBoard').isVisible());
+ assert.equal(await p.locator('#ss3DBoard').count(),0);
+ await p.waitForFunction(()=>__qaDial.moveReady());
  console.log(w,'PASS: inventory cards, real gear action, existing save transaction.');
 
  // Position only: the existing stairs perform the real village↔ruins transitions.
