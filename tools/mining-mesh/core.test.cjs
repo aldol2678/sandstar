@@ -253,23 +253,24 @@ test('ledger: one tile pays one unit however it is dug', () => {
   assert.equal(items, 5); assert.equal(L.openQ(100), 33);
   L.release(100); assert.equal(L.close('copper', 100), UNIT - 33); L.settle(() => true, pay);
   assert.equal(items, 6); assert.equal(L.openQ(100), 0);
-  assert.deepEqual(L.account('copper'), { r: 6 * UNIT, x: 0, p: 6, due: 0 });
+  assert.deepEqual(L.account('copper'), { r: 6 * UNIT, c: 6, x: 0, p: 6, due: 0 });
   // closing the same cell again without a tile in between cannot happen in the game; a new tile there is a new deposit
   L.release(100); L.close('copper', 100); L.settle(() => true, pay);
   assert.equal(items, 7);
 });
 
-test('ledger: partial digs of several tiles add up to whole items', () => {
+test('ledger: rock shaved off standing tiles is on record but pays nothing until a tile is collected', () => {
   const L = createLedger(); let items = 0; const pay = () => { items++; };
-  L.credit('iron', 1, 30); L.credit('iron', 2, 30); L.settle(() => true, pay);
-  assert.equal(items, 0); assert.equal(L.account('iron').r, 60);
-  L.credit('iron', 3, 30); L.settle(() => true, pay);
-  assert.equal(items, 1, '90 units of iron: one item, 26 carried over');
-  // the three tiles give way later: each adds only what it had left
-  for (const c of [1, 2, 3]) { L.release(c); L.close('iron', c); }
-  L.settle(() => true, pay);
-  assert.equal(items, 3, 'three tiles, three items in the end');
-  assert.equal(L.account('iron').r, 3 * UNIT);
+  L.credit('iron', 1, 30); L.credit('iron', 2, 30); L.credit('iron', 3, 30); L.credit('iron', 4, 60); L.settle(() => true, pay);
+  assert.equal(items, 0, '150 units shaved off four standing tiles: more than two tiles of volume, no item');
+  assert.deepEqual(L.account('iron'), { r: 150, c: 0, x: 0, p: 0, due: 0 });
+  // the tiles give way later: each adds only what it had left, and each pays one item
+  for (const [n, c] of [[1, 1], [2, 2], [3, 3]]) {
+    L.release(c); assert.equal(L.close('iron', c), UNIT - 30); L.settle(() => true, pay);
+    assert.equal(items, n);
+  }
+  assert.deepEqual(L.account('iron'), { r: 3 * UNIT + 60, c: 3, x: 0, p: 3, due: 0 });
+  assert.equal(L.openQ(4), 60, 'the fourth tile still stands with its record');
 });
 
 test('ledger: a tile is never credited more than it holds', () => {
@@ -308,10 +309,11 @@ test('ledger: save round trip, and a broken ledger is refused as a whole', () =>
   const M = createLedger(); assert.equal(M.decode(saved), true);
   assert.deepEqual(M.encode(), saved);
   assert.equal(M.openQ(12), 17); assert.equal(M.openQ(40000), 63); assert.equal(M.openQ(98303), 1); assert.equal(M.openCount(), 3);
-  assert.deepEqual(M.account('copper'), { r: 17, x: 2, p: 0, due: 2 });
-  assert.deepEqual(M.account('dirt'), { r: UNIT + 64, x: 0, p: 2, due: 0 });
-  for (const bad of [null, {}, { a: [], o: '' }, { a: { copper: [10, 0, 1] }, o: '' }, { a: { copper: [-1, 0, 0] }, o: '' }, { a: { 'Bad Name': [0, 0, 0] }, o: '' },
-    { a: { copper: [1.5, 0, 0] }, o: '' }, { a: {}, o: b64encode(Uint8Array.from([3, 0])) }, { a: {}, o: b64encode(Uint8Array.from([3, 65])) }, { a: {}, o: b64encode(Uint8Array.from([3])) }]) {
+  assert.equal(items, 1);
+  assert.deepEqual(M.account('copper'), { r: 17, c: 0, x: 2, p: 0, due: 2 });
+  assert.deepEqual(M.account('dirt'), { r: UNIT + 64, c: 1, x: 0, p: 1, due: 0 });
+  for (const bad of [null, {}, { a: [], o: '' }, { a: { copper: [64, 1, 0, 2] }, o: '' }, { a: { copper: [63, 1, 0, 0] }, o: '' }, { a: { copper: [64, 0, 1] }, o: '' }, { a: { copper: [-1, 0, 0, 0] }, o: '' },
+    { a: { 'Bad Name': [0, 0, 0, 0] }, o: '' }, { a: { copper: [1.5, 0, 0, 0] }, o: '' }, { a: {}, o: b64encode(Uint8Array.from([3, 0])) }, { a: {}, o: b64encode(Uint8Array.from([3, 65])) }, { a: {}, o: b64encode(Uint8Array.from([3])) }]) {
     const N = createLedger(); N.credit('iron', 1, 5);
     assert.equal(N.decode(bad), false, JSON.stringify(bad));
     assert.equal(N.kinds().length, 0, 'empty after a refused ledger'); assert.equal(N.openCount(), 0);

@@ -1,6 +1,6 @@
 // Re-review checks for the continuous mine terrain (seed 123456, X46 as the reference spot).
 //   node tools/mining-mesh/qa/review.cjs <baseline-url> <mesh-url> <outdir> [sections] [previous-mesh-url]
-// Sections: strata, fog, dig, heat, rope, save, cargo, ledger, mobile, perf. Local preview only.
+// Sections: strata, fog, dig, heat, pad, rope, save, cargo, ledger, mobile, perf. Local preview only.
 // The checks that need the game's own state use the test-only probe of lib.cjs (the build is
 // not changed); every "real controls" step goes through mouse, keyboard or touch events.
 const fs = require('fs');
@@ -221,7 +221,7 @@ const SECTIONS = {
     check('heat', 'pad down: the share of the input time the bit is on rock matches the tile build', Math.abs(share(mp) - share(bp)) <= .05, `tile build ${r2(share(bp) * 100)}% (contact ${r2(bp.contact)} s, idle ${r2(bp.idle)} s), mesh ${r2(share(mp) * 100)}% (contact ${r2(mp.contact)} s, idle ${r2(mp.idle)} s)`);
     check('heat', 'pad down: heat after 3 s of input is at the tile-build level', Math.abs(mp.heat - bp.heat) <= 4, `tile build ${r2(bp.heat)}, mesh ${r2(mp.heat)}`);
     check('heat', 'pad down: the same number of tiles is dug in those 3 s', Math.abs(mp.tiles - bp.tiles) <= 1, `tile build ${bp.tiles} tiles, mesh ${mp.tiles} tiles`);
-    note('heat', 'pad sideways from a standing spot', `tile build digs ${b.side.total.tiles} tile(s) and then has nothing in reach (contact ${r2(b.side.total.contact)} s); the mesh pad reaches ${m.side.total.tiles} tile(s) (contact ${r2(m.side.total.contact)} s); both end cold`);
+    check('heat', 'pad sideways from a standing spot: the drill takes as many tiles as in the tile build and ends cold', m.side.total.tiles === b.side.total.tiles && m.side.total.heat === 0 && b.side.total.heat === 0, `tile build ${b.side.total.tiles} tile(s) (contact ${r2(b.side.total.contact)} s), mesh ${m.side.total.tiles} tile(s) (contact ${r2(m.side.total.contact)} s)`);
     check('heat', 'no page errors', b.problems.length === 0 && m.problems.length === 0, j(m.problems.slice(0, 3)));
   },
 
@@ -508,12 +508,12 @@ const SECTIONS = {
     check('cargo', 'no page errors', b.problems.length === 0 && m.problems.length === 0, j(m.problems.slice(0, 3)));
   },
 
-  // decision 2: materials are paid by volume through a ledger kept apart from the terrain
+  // decision 2: materials are paid one item a collected tile through a ledger kept apart from the terrain; removed volume is on record only
   async ledger(browser) {
     const LEDGER = `(()=>{const a={};let r=0,paid=0,due=0;for(const k of meshLedger.kinds()){a[k]=meshLedger.account(k);r+=a[k].r;paid+=a[k].p;due+=a[k].due;}
       const inv={};let items=0;for(const [k,n] of Object.entries(game.inv))if(n){inv[k]=n;items+=n;}
       return {a,r,paid,due,open:meshLedger.openCount(),openQ:meshLedger.openTotal(),log:meshLedger.log(),inv,items,mined:game.mined,load:ssCargoLoad(),max:SS_CARGO_MAX,id:meshId}})()`;
-    const sound = L => Object.values(L.a).every(v => Number.isInteger(v.r) && v.due === 0 && v.p === Math.floor(v.r / 64) + v.x);
+    const sound = L => Object.values(L.a).every(v => Number.isInteger(v.r) && v.due === 0 && v.p === v.c + v.x && v.r >= 64 * v.c);
     const s = await fresh(browser, meshUrl, 'pc');
     try {
       const page = s.page, read = () => lib.run(page, LEDGER);
@@ -522,10 +522,9 @@ const SECTIONS = {
       const L0 = await read(), c = await padCentre(page);
       await page.mouse.move(c.x, c.y + c.h * .3); await page.mouse.down(); await page.waitForTimeout(3500); await page.mouse.up(); await page.waitForTimeout(400);
       const L1 = await read(), tiles1 = L1.mined - L0.mined;
-      check('ledger', 'pad-dug shaft: every collected tile is credited one whole unit (64), rock shaved off standing tiles on top of that', tiles1 >= 5 && L1.r - L0.r === 64 * tiles1 + (L1.openQ - L0.openQ), `${tiles1} tiles collected; credited ${L1.r - L0.r} = 64 x ${tiles1} + ${L1.openQ - L0.openQ} from ${L1.open} standing tiles`);
-      check('ledger', 'pad-dug shaft: items in the bag are exactly the items the ledger paid, per material floor(credited / 64)', sound(L1) && L1.items - L0.items === L1.paid - L0.paid, `bag +${L1.items - L0.items}, ledger paid +${L1.paid - L0.paid}; accounts ${j(L1.a)}`);
-      note('ledger', 'what volume payment changes against the tile build', `the tile build pays ${tiles1} items for these ${tiles1} tiles; here ${L1.items - L0.items} were paid, because ${L1.openQ - L0.openQ} units shaved off the shaft walls count too. Each wall tile keeps that as credit and pays only the rest when it is collected, so one tile never pays more than one item in total`);
-      // 2. volume from several standing tiles adds up to an item before any tile is collected (state-level cuts)
+      check('ledger', 'pad-dug shaft: every collected tile is on record as one whole unit (64), rock shaved off standing tiles on top of that', tiles1 >= 5 && L1.r - L0.r === 64 * tiles1 + (L1.openQ - L0.openQ), `${tiles1} tiles collected; credited ${L1.r - L0.r} = 64 x ${tiles1} + ${L1.openQ - L0.openQ} from ${L1.open} standing tiles`);
+      check('ledger', 'pad-dug shaft: one item a collected tile, nothing for rock shaved off tiles that still stand', sound(L1) && L1.items - L0.items === L1.paid - L0.paid && L1.items - L0.items === tiles1 && L1.openQ - L0.openQ > 0, `${tiles1} tiles collected, bag +${L1.items - L0.items}, ledger paid +${L1.paid - L0.paid}; ${L1.openQ - L0.openQ} units shaved off the walls are on record and paid nothing; accounts ${j(L1.a)}`);
+      // 2. volume cut from several standing tiles is recorded and pays nothing before a tile is collected (state-level cuts)
       const spot = await page.evaluate(() => { const d = window.__sandstarDebug; for (let y = 90; y < 130; y++) for (let x = 100; x < 140; x++) { let ok = true; for (let b = -1; b <= 1 && ok; b++) for (let a = -1; a <= 9; a++) if (d.tile(x + a, y + b) !== 'stone') { ok = false; break; } if (ok) return { x, y }; } return null; });
       await teleport(page, spot.x + .5, spot.y - 3);
       // cuts on the corners shared by four stone tiles: a little of each, none of them close to giving way
@@ -536,7 +535,7 @@ const SECTIONS = {
         let standing=true;for(let a=0;a<=5;a++)for(const b of [-1,0])if(tile(X+a,Y+b)!=='stone')standing=false;
         return {steps,standing}})()`);
       const lastStep = pool.steps[pool.steps.length - 1];
-      check('ledger', 'partly dug tiles: their removed volume adds up to items while every tile still stands', pool.standing && lastStep.stone >= 1 && lastStep.stone === Math.floor((L1.a.stone.r % 64 + lastStep.credited) / 64) && lastStep.collected === 0, pool.steps.map(e => `corner X${e.corner}: least rock left in its four tiles ${r2(e.left * 100)}%, credited ${e.credited} in all, stone +${e.stone}`).join(' · ') + `; tiles collected ${lastStep.collected}`);
+      check('ledger', 'partly dug tiles: more than two tiles of volume is on record and nothing is paid while every tile still stands', pool.standing && lastStep.credited > 128 && pool.steps.every(e => e.stone === 0) && lastStep.collected === 0, pool.steps.map(e => `corner X${e.corner}: least rock left in its four tiles ${r2(e.left * 100)}%, on record ${e.credited} in all, stone +${e.stone}`).join(' · ') + `; tiles collected ${lastStep.collected}`);
       // 3. those tiles are then collected: each one adds only what it had left
       const L2 = await read();
       const fin = await lib.run(page, `(()=>{${CUT}const X=${spot.x},Y=${spot.y},out=[];
@@ -545,7 +544,7 @@ const SECTIONS = {
         const r1=meshLedger.account('stone').r,o1=meshLedger.openTotal(),f1=meshCore.tileFrac(X,Y);cut(X+.5,Y+.5,60);cut(X+.3,Y+.7,60);
         return {out,rubble:meshLedger.account('stone').r-r1,toNeighbours:meshLedger.openTotal()-o1,own:meshLedger.openQ(Y*WW+X),rubbleWas:f1,rubbleLeft:meshCore.tileFrac(X,Y)}})()`);
       const L3 = await read();
-      check('ledger', 'collecting a partly paid tile credits only the rest of its unit (no second payment for the same rock)', fin.out.every(e => e.gone && e.had > 0 && e.added === 64 - e.had + e.elsewhere) && sound(L3) && L3.r - L2.r === 64 * (L3.mined - L2.mined) + (L3.openQ - L2.openQ), fin.out.map(e => `X${e.tile}: ${e.had} credited before, ${e.added - e.elsewhere} more at collection (${e.elsewhere} went to its neighbours)`).join(' · ') + `; bag stone ${L2.inv.stone} -> ${L3.inv.stone}`);
+      check('ledger', 'collecting a partly dug tile records only the rest of its unit and pays one item', fin.out.every(e => e.gone && e.had > 0 && e.added === 64 - e.had + e.elsewhere) && sound(L3) && L3.r - L2.r === 64 * (L3.mined - L2.mined) + (L3.openQ - L2.openQ) && L3.inv.stone - (L2.inv.stone || 0) === L3.mined - L2.mined, fin.out.map(e => `X${e.tile}: ${e.had} on record before, ${e.added - e.elsewhere} more at collection (${e.elsewhere} went to its neighbours)`).join(' · ') + `; ${L3.mined - L2.mined} tiles collected, bag stone ${L2.inv.stone || 0} -> ${L3.inv.stone}`);
       check('ledger', 'rubble left in the cell of a collected tile pays nothing', fin.rubbleLeft < fin.rubbleWas && fin.own === 0 && fin.rubble === fin.toNeighbours, `rubble in the collected cell ${r2(fin.rubbleWas * 100)}% -> ${r2(fin.rubbleLeft * 100)}%: credited to that cell 0; the ${fin.rubble} units credited meanwhile were all cut off standing neighbours`);
       // 4. save and reload: accounts, open credits and history come back, bound to the same surface
       await page.evaluate(() => window.__sandstarDebug.save()); await page.waitForTimeout(200);
@@ -559,8 +558,8 @@ const SECTIONS = {
       const more = await lib.run(page, `(()=>{${CUT}const X=${spot.x},Y=${spot.y},q=meshLedger.openQ(Y*WW+X+4),r0=meshLedger.account('stone').r,o0=meshLedger.openTotal();let n=0;while(tile(X+4,Y)&&n<600){cut(X+4.5,Y+.5,1);n++;}
         return {had:q,added:meshLedger.account('stone').r-r0,elsewhere:meshLedger.openTotal()-o0+q,gone:!tile(X+4,Y)}})()`);
       const L5 = await read();
-      check('ledger', 'after the reload a partly paid tile still adds only the rest of its unit', more.gone && more.had > 0 && more.added === 64 - more.had + more.elsewhere && sound(L5), `X${spot.x + 4}: ${more.had} credited before the save, ${more.added - more.elsewhere} more at collection`);
-      note('ledger', 'history (last payments: number, material, items, tile, credited total, paid total)', j(L5.log.slice(-4)));
+      check('ledger', 'after the reload a partly dug tile still adds only the rest of its unit and pays one item', more.gone && more.had > 0 && more.added === 64 - more.had + more.elsewhere && sound(L5) && L5.inv.stone - L4.inv.stone === L5.mined - L4.mined, `X${spot.x + 4}: ${more.had} on record before the save, ${more.added - more.elsewhere} more at collection; bag stone ${L4.inv.stone} -> ${L5.inv.stone}`);
+      note('ledger', 'history (last payments: number, material, items, tile, volume on record, paid total)', j(L5.log.slice(-4)));
       // 5. a refused write: bag, ledger and terrain go back together to the last good save
       const refused = await lib.run(page, `(()=>{${CUT}const X=${spot.x},Y=${spot.y};saveGame(true);const good=localStorage.getItem(SAVE_KEY);
         const proto=Storage.prototype,orig=proto.setItem;proto.setItem=function(k,v){if(k===SAVE_KEY)throw new DOMException('quota','QuotaExceededError');return orig.call(this,k,v)};
@@ -573,10 +572,10 @@ const SECTIONS = {
       const bad = await lib.run(page, `(()=>{const X=${spot.x},Y=${spot.y};saveGame(true);const raw=localStorage.getItem(SAVE_KEY),out={};
         const load=(name,edit)=>{const g=JSON.parse(raw);edit(g.meshLedgerV1);localStorage.setItem(SAVE_KEY,JSON.stringify(g));meshSeedBound=null;const ok=readGame();meshOn();
           out[name]={ok,kinds:meshLedger.kinds().length,open:meshLedger.openCount(),stone:game.inv.stone,mined:game.mined};};
-        load('paidTooMuch',l=>{l.a.stone[2]+=5});load('otherSurface',l=>{l.id='someone-else'});load('brokenCredits',l=>{l.o='AAAA'});
+        load('paidTooMuch',l=>{l.a.stone[3]+=5});load('otherSurface',l=>{l.id='someone-else'});load('brokenCredits',l=>{l.o='AAAA'});load('olderFormat',l=>{l.v=1;for(const k of Object.keys(l.a))l.a[k].splice(1,1)});
         ${CUT}const s0=game.inv.stone;let n=0;while(tile(X+8,Y)&&n<600){cut(X+8.5,Y+.5,1);n++;}out.pay={gone:!tile(X+8,Y),stone:game.inv.stone-s0,acct:meshLedger.account('stone')};
         localStorage.setItem(SAVE_KEY,raw);meshSeedBound=null;readGame();meshOn();out.restored=meshLedger.account('stone').r;return out})()`);
-      check('ledger', 'a damaged or foreign ledger is refused as a whole; the game loads and tiles then pay as whole tiles', ['paidTooMuch', 'otherSurface', 'brokenCredits'].every(k => bad[k].ok && bad[k].kinds === 0 && bad[k].open === 0 && bad[k].stone === L5.inv.stone && bad[k].mined === L5.mined) && bad.pay.gone && bad.pay.stone === 1 && bad.pay.acct.p === 1 && bad.restored === L5.a.stone.r, `paid more than credited / other surface id / broken credit list: each loads with an empty ledger and the bag unchanged (stone ${bad.paidTooMuch.stone}); the next tile pays +${bad.pay.stone}`);
+      check('ledger', 'a damaged or foreign ledger is refused as a whole; the game loads and tiles then pay as whole tiles', ['paidTooMuch', 'otherSurface', 'brokenCredits', 'olderFormat'].every(k => bad[k].ok && bad[k].kinds === 0 && bad[k].open === 0 && bad[k].stone === L5.inv.stone && bad[k].mined === L5.mined) && bad.pay.gone && bad.pay.stone === 1 && bad.pay.acct.p === 1 && bad.restored === L5.a.stone.r, `paid more than collected / other surface id / broken credit list / the earlier volume-paid format: each loads with an empty ledger and the bag unchanged (stone ${bad.paidTooMuch.stone}); the next tile pays +${bad.pay.stone}`);
       check('ledger', 'no page errors', s.problems.length === 0, j(s.problems.slice(0, 3)));
     } finally { await s.context.close(); }
 
@@ -607,6 +606,60 @@ const SECTIONS = {
   },
 
   // M8: two fingers at once, cancel, rotation
+  // Pad digging against the tile build: slanted cuts sink a shaft two tiles wide, a level cut
+  // takes the one tile beside the miner. Touch pad, phone layout, seed 123456, X46.5.
+  async pad(browser) {
+    const DIR = { dr: [22, 22], dl: [-22, 22], d: [0, 28], r: [28, 0], l: [-28, 0] };
+    const padHold = async (page, cdp, dir, ms) => {
+      const c = await padCentre(page), d = DIR[dir];
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: c.x, y: c.y }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: c.x + d[0], y: c.y + d[1] }] });
+      await page.waitForTimeout(ms);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.waitForTimeout(700);
+    };
+    const run = async (url, { x = 46.5, tool = 'pickaxe', pre = null, sideTool = null, dir, ms = 3000 }) => {
+      const s = await fresh(browser, url, 'm390');
+      try {
+        const page = s.page, cdp = await s.context.newCDPSession(page);
+        await teleport(page, x, 78, 500);
+        await page.evaluate(t => window.__sandstarDebug.setTool(t), tool);
+        if (pre) { await padHold(page, cdp, pre, 1500); if (sideTool) await page.evaluate(t => window.__sandstarDebug.setTool(t), sideTool); }
+        const a = await get(page), e0 = new Set(Object.keys((await lib.run(page, 'game.edits'))));
+        await padHold(page, cdp, dir, ms);
+        const b = await get(page), cells = Object.keys(await lib.run(page, 'game.edits')).filter(k => !e0.has(k));
+        const inside = await lib.run(page, `collides(p.x,p.y)`);
+        return { tiles: b.mined - a.mined, dy: b.y - a.y, dx: b.x - a.x, cells, cols: [...new Set(cells.map(k => +k.split(',')[0]))].sort((p, q) => p - q), inside, problems: s.problems.slice() };
+      } finally { await s.context.close(); }
+    };
+    const problems = [];
+    const pair = async opt => { const b = await run(baseUrl, opt), m = await run(meshUrl, opt); problems.push(...b.problems, ...m.problems); return { b, m }; };
+    const fmt = v => `${v.tiles} tiles, ${r2(v.dy)} down`;
+    // 1. the reviewer's case: pad down-right for 3 s, twice
+    const runs = [await pair({ dir: 'dr' }), await pair({ dir: 'dr' })];
+    check('pad', 'down-right, 3 s, pickaxe: the miner sinks and collects about as many tiles as in the tile build (two runs)', runs.every(({ b, m }) => b.tiles >= 8 && Math.abs(m.tiles - b.tiles) <= 2 && Math.abs(m.dy - b.dy) <= 1.5 && m.dy >= 4 && !m.inside),
+      runs.map(({ b, m }, i) => `run ${i + 1}: tile build ${fmt(b)}; mesh ${fmt(m)}`).join(' · '));
+    check('pad', 'down-right: the shaft takes the same two columns as in the tile build and the miner does not move sideways', runs.every(({ b, m }) => j(m.cols) === j(b.cols) && Math.abs(m.dx) < .05 && Math.abs(b.dx) < .05), `columns: tile build ${j(runs[0].b.cols)}, mesh ${j(runs[0].m.cols)}`);
+    // 2. other times, the other side, the other tools
+    const more = [];
+    for (const opt of [{ dir: 'dr', ms: 2000 }, { dir: 'dr', ms: 4500 }, { dir: 'dl' }, { dir: 'dr', tool: 'drill' }, { dir: 'dr', tool: 'hammer' }]) more.push({ opt, ...(await pair(opt)) });
+    check('pad', 'slanted cuts at 2 s and 4.5 s, to the left, and with drill and hammer stay close to the tile build', more.every(({ b, m }) => Math.abs(m.tiles - b.tiles) <= 2 && Math.abs(m.dy - b.dy) <= 1.5 && !m.inside),
+      more.map(({ opt, b, m }) => `${opt.dir} ${(opt.ms || 3000) / 1000} s ${opt.tool || 'pickaxe'}: tile build ${fmt(b)}; mesh ${fmt(m)}`).join(' · '));
+    // 3. a level cut in dense rock (at the bottom of a pad-dug shaft): one tile, as in the tile build
+    const side = [];
+    for (const opt of [{ pre: 'd', dir: 'r' }, { pre: 'd', dir: 'l' }, { pre: 'd', dir: 'r', sideTool: 'drill' }, { pre: 'd', dir: 'r', sideTool: 'hammer' }]) side.push({ opt, ...(await pair(opt)) });
+    check('pad', 'sideways from a standing spot in dense rock: one tile, as in the tile build (pickaxe both ways, drill, hammer)', side.every(({ b, m }) => b.tiles === 1 && m.tiles === 1 && j(m.cells) === j(b.cells)),
+      side.map(({ opt, b, m }) => `${opt.dir} ${opt.sideTool || 'pickaxe'}: tile build ${b.tiles} (${b.cells.join(' ')}); mesh ${m.tiles} (${m.cells.join(' ')})`).join(' · '));
+    // 4. where the two builds part: the tile build sinks only when the body fits the one-tile hole under it
+    //    (about .34 to .54 into the tile); the mesh cut is as wide as the body wherever the miner stands
+    const off = [];
+    for (const x of [46.38, 60.3, 60.75]) off.push({ x, ...(await pair({ dir: 'dr', x })) });
+    note('pad', 'down-right from spots that are not in the middle of a tile', off.map(({ x, b, m }) => `X${x}: tile build ${fmt(b)}; mesh ${fmt(m)} in columns ${j(m.cols)}`).join(' · ') + '. Off-centre the tile build stops after the tiles in reach because the body does not fit the hole; the mesh goes on down');
+    // 5. a drill-dug shaft leaves the miner standing above the grid line; a level cut then has to open both rows the body is in
+    const drillSide = await pair({ tool: 'drill', pre: 'd', dir: 'r' });
+    note('pad', 'sideways after a drill-dug shaft', `tile build ${drillSide.b.tiles} tile(s); mesh ${drillSide.m.tiles} tile(s) (${drillSide.m.cells.join(' ')}): one column deep. Rubble of a collected tile under the feet is cleared first, then one tile is taken as in the tile build; when the shaft ends in a tile that is dug only in part, that tile is collected as well`);
+    check('pad', 'no page errors', problems.length === 0, j(problems.slice(0, 3)));
+  },
   async mobile(browser) {
     const r = await both(browser, 'm390', async (s, label) => {
       const page = s.page, o = {}, cdp = await s.context.newCDPSession(page);

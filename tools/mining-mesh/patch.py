@@ -1,8 +1,8 @@
 """Give the mine a continuous density-field terrain on a generated, tools-enabled game HTML.
 
 Opt-in research build (tools/farm-cooking-b/build.sh --mesh). Tile ids and game.edits are unchanged;
-the dug surface is saved in the separate field game.meshMineV1 and materials are paid by volume
-through the ledger in game.meshLedgerV1. The build saves under its own lab key and reads the
+the dug surface is saved in the separate field game.meshMineV1; materials are paid one item a
+collected tile through the ledger in game.meshLedgerV1, which also records the removed volume. The build saves under its own lab key and reads the
 official save only as a copy, so the official save is never written.
 """
 import sys
@@ -64,7 +64,7 @@ def patch(html):
             "ssMineNotice('마을 바닥은 보호되어 채굴할 수 없어요');return;}let t=tile(x,y);"
             "if(!force&&t!=='chest'&&t!=='bed'&&meshOn()){meshTap();return;}")
 
-    # rewards: inside the mine, materials are paid from the volume ledger (one tile = one unit)
+    # rewards: inside the mine, materials are paid through the ledger (one item a collected tile)
     replace("  game.inv[orig]=(game.inv[orig]||0)+1;\n  popText(x,y,'+1 '+(MATERIAL_NAMES[orig]||orig),ORES.has(t)?'#f3de94':'#d7f7dd');\n",
             "  if(meshOn())meshLedgerTile(x,y,orig);else{game.inv[orig]=(game.inv[orig]||0)+1;\n"
             "  popText(x,y,'+1 '+(MATERIAL_NAMES[orig]||orig),ORES.has(t)?'#f3de94':'#d7f7dd');}\n")

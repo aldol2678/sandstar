@@ -350,16 +350,17 @@ function create(opt) {
 }
 
 // Volume-unit reward ledger, kept apart from the terrain. Every tile is a deposit of UNIT Q of
-// its material. Rock removed from a tile that still stands is credited as it goes (open[cell]);
+// its material. Rock removed while the tile stands is credited to its material as it goes, and
 // when the tile gives way the rest of its UNIT is credited, so one tile is worth exactly UNIT
-// however it was dug. Per material: r = Q credited, x = bonus items granted, p = items paid;
-// due = floor(r / UNIT) + x - p. Items are paid one at a time and only while canPay allows, so
-// nothing is paid twice, nothing is lost and the cargo limit holds: what cannot be paid stays due.
+// however it was dug. Per material: r = Q removed, c = tiles collected, x = bonus items granted,
+// p = items paid. Items are paid for collected tiles only: due = c + x - p (rock shaved off a
+// tile that still stands is on record but pays nothing until that tile is collected). Items are
+// paid one at a time and only while canPay allows, so what cannot be carried stays due.
 const UNIT = 64, LOG_MAX = 32, KIND = /^[a-z]{1,16}$/;
 function createLedger() {
   let acct = {}, open = new Map(), log = [], seq = 0, released = null;
-  const account = kind => { if (!KIND.test(kind)) throw Error('bad material'); return acct[kind] || (acct[kind] = { r: 0, x: 0, p: 0 }); };
-  const due = kind => { const a = acct[kind]; return a ? Math.floor(a.r / UNIT) + a.x - a.p : 0; };
+  const account = kind => { if (!KIND.test(kind)) throw Error('bad material'); return acct[kind] || (acct[kind] = { r: 0, c: 0, x: 0, p: 0 }); };
+  const due = kind => { const a = acct[kind]; return a ? a.c + a.x - a.p : 0; };
   // rock removed from a standing tile; returns the Q actually credited (never more than the tile holds)
   function credit(kind, cell, q) {
     const cur = open.get(cell) || 0, add = Math.max(0, Math.min(Math.round(q), UNIT - cur));
@@ -372,12 +373,12 @@ function createLedger() {
     const q = open.get(cell) || 0; open.delete(cell); released = { cell, q };
     return q;
   }
-  // the tile gave way through the reward path: credit the rest of its UNIT
+  // the tile gave way through the reward path: credit the rest of its UNIT and count the tile
   function close(kind, cell) {
     let prior = open.get(cell) || 0; open.delete(cell);
     if (released && released.cell === cell) prior = Math.max(prior, released.q);
     released = null;
-    const rest = Math.max(0, UNIT - prior); account(kind).r += rest;
+    const rest = Math.max(0, UNIT - prior), a = account(kind); a.r += rest; a.c++;
     return rest;
   }
   function bonus(kind, n) { account(kind).x += n === undefined ? 1 : n; }
@@ -397,7 +398,7 @@ function createLedger() {
     const varint = n => { while (n >= 128) { bytes.push((n & 127) | 128); n = Math.floor(n / 128); } bytes.push(n); };
     let last = 0;
     for (const c of cells) { varint(c - last); bytes.push(open.get(c)); last = c; }
-    const a = {}; for (const k of Object.keys(acct)) a[k] = [acct[k].r, acct[k].x, acct[k].p];
+    const a = {}; for (const k of Object.keys(acct)) a[k] = [acct[k].r, acct[k].c, acct[k].x, acct[k].p];
     return { a, o: b64encode(Uint8Array.from(bytes)), l: log.map(e => e.slice()), n: seq };
   }
   // returns false (and stays empty) when the stored ledger does not hold together
@@ -409,11 +410,12 @@ function createLedger() {
       const names = Object.keys(raw.a); if (names.length > 40) throw Error('materials');
       for (const k of names) {
         const v = raw.a[k];
-        if (!KIND.test(k) || !Array.isArray(v) || v.length !== 3) throw Error('account');
-        const [r, x, p] = v;
-        if (!Number.isSafeInteger(r) || r < 0 || !Number.isSafeInteger(x) || x < 0 || !Number.isSafeInteger(p) || p < 0) throw Error('numbers');
-        if (p > Math.floor(r / UNIT) + x) throw Error('paid more than credited');
-        nextAcct[k] = { r, x, p };
+        if (!KIND.test(k) || !Array.isArray(v) || v.length !== 4) throw Error('account');
+        const [r, c, x, p] = v;
+        if (v.some(n => !Number.isSafeInteger(n) || n < 0)) throw Error('numbers');
+        if (c * UNIT > r) throw Error('more tiles than volume');
+        if (p > c + x) throw Error('paid more than collected');
+        nextAcct[k] = { r, c, x, p };
       }
       const bytes = b64decode(raw.o); let at = 0, cell = 0;
       while (at < bytes.length) {
@@ -432,7 +434,7 @@ function createLedger() {
   }
   return {
     UNIT, credit, release, close, bonus, due, settle, encode, decode,
-    account: kind => (acct[kind] ? { ...acct[kind], due: due(kind) } : { r: 0, x: 0, p: 0, due: 0 }),
+    account: kind => (acct[kind] ? { ...acct[kind], due: due(kind) } : { r: 0, c: 0, x: 0, p: 0, due: 0 }),
     kinds: () => Object.keys(acct),
     openQ: cell => open.get(cell) || 0,
     openCount: () => open.size,

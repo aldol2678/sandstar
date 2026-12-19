@@ -1,7 +1,8 @@
 /* SANDSTAR mining mesh 2026-12-18 (mining-mesh-20261218): continuous density terrain for the mine.
    Tile ids and game.edits stay as they are: a tile is still removed from game.edits when less
-   than half of it is left, and the dug surface is kept in game.meshMineV1. Materials are paid by
-   volume through a ledger of their own (game.meshLedgerV1, see core.js createLedger). The build
+   than half of it is left, and the dug surface is kept in game.meshMineV1. Materials are paid one
+   item a collected tile through a ledger that also records the removed volume
+   (game.meshLedgerV1, see core.js createLedger). The build
    saves under its own lab key and only reads the official save as a copy (see patch.py). */
 const MESH_KINDS=new Set(['dirt','grass','stone','sand','snow','orecoal','copper','iron','crystal','titanium','starshard','amber','opal','relic']);
 const MESH_TEX=16,MESH_BREAK_FRAC=.5,MESH_STEP_UP=.5,MESH_HEAD_SLIP=.2,MESH_SLOPE_UP=.09;
@@ -14,6 +15,9 @@ const MESH_PAD_BITE=.55,MESH_PAD_DRILL_R=.68,MESH_PAD_DRILL_GAIN=1.55,MESH_TAP=.
 // miner has to drop into reach of the next one): about .035 s per tile. The bit turns free for
 // the same time here, so heat and spin build up as they did.
 const MESH_PAD_DRILL_REST=.035;
+// A pad held down and to the side cuts two columns with one tool; these keep the pace of the
+// tile build (the wide hammer head takes both columns at once, so it is held back a little).
+const MESH_PAD_SLANT_GAIN={pickaxe:1.12,drill:.8,hammer:.75};
 let meshEnabled=!/[?&]mesh=0(&|$)/.test(location.search);
 let meshCore=null,meshSeedBound=null,meshId='',meshRev=0,meshSaveDirty=false,meshSaveFail=null,meshSaveFailNoticeAt=-1e9;
 // every vertex of the mine dug at once encodes to about 2.2M characters, so this is never met in play
@@ -29,10 +33,10 @@ function meshNormalizeSave(raw){
  return {v:1,id:raw.id,rev:Number.isSafeInteger(raw.rev)&&raw.rev>=0?raw.rev:0,o:raw.o};
 }
 function meshNormalizeLedger(raw){
- if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.v!==1||typeof raw.id!=='string'||raw.id.length>40)return undefined;
+ if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.v!==2||typeof raw.id!=='string'||raw.id.length>40)return undefined; // v1 paid by volume alone: not carried over
  const probe=SSMeshCore.createLedger();
  if(!probe.decode(raw))return undefined;
- return {v:1,id:raw.id,...probe.encode()};
+ return {v:2,id:raw.id,...probe.encode()};
 }
 function meshTileCode(x,y){
  if(x<0||x>=WW||y>=WH)return 2;if(y<0)return 0;
@@ -69,7 +73,7 @@ function meshSync(){
  meshLedger=SSMeshCore.createLedger();
  const lg=meshNormalizeLedger(game.meshLedgerV1);
  if(lg&&lg.id===meshId)meshLedger.decode(lg);
- game.meshLedgerV1={v:1,id:meshId,...meshLedger.encode()};
+ game.meshLedgerV1={v:2,id:meshId,...meshLedger.encode()};
  return true;
 }
 function meshOn(){return meshEnabled&&ssRegion==='mine'&&!!p&&meshSync();}
@@ -82,10 +86,10 @@ function meshPrepareSave(){
  // surface fails as a whole, and the previous save stays as it was.
  if(o.length>MESH_SAVE_MAX)throw Error('mesh surface too large to save');
  meshRev++;game.meshMineV1={v:1,id:meshId,rev:meshRev,o};
- game.meshLedgerV1={v:1,id:meshId,...meshLedger.encode()};meshSaveDirty=false;
+ game.meshLedgerV1={v:2,id:meshId,...meshLedger.encode()};meshSaveDirty=false;
 }
-// Reward ledger: rock removed from standing tiles is credited by volume, the rest of a tile when
-// it gives way (breakBlock), and whole items are paid from what has been credited.
+// Reward ledger: rock removed from standing tiles is put on record by volume, the rest of a tile when
+// it gives way (breakBlock). Items are paid for the tiles that gave way, one a tile.
 function meshLedgerKind(t){return t==='grass'||t==='sand'||t==='snow'?'dirt':t;}
 function meshLedgerSettle(x,y,quiet){
  const got={};
@@ -281,12 +285,14 @@ function meshTrackPointer(e){
  const r=cv.getBoundingClientRect();
  meshPtr={cx:e.clientX,cy:e.clientY,touch:e.pointerType!=='mouse',wx:(e.clientX-r.left+camera.x)/T,wy:(e.clientY-r.top+camera.y)/T};
 }
-function meshRay(dx,dy,maxDist,ox=0,oy=0,side=false){
+// near: only rock in a tile cell the tile rule can reach (centre to centre) counts, as for the pad
+// of the tile build; the first rock further out ends the ray.
+function meshRay(dx,dy,maxDist,ox=0,oy=0,side=false,near=false){
  const h=meshHand(),len=Math.hypot(dx,dy);if(!len)return null;dx/=len;dy/=len;
  for(let d=.12;d<=maxDist+1e-9;d+=.05){
   const x=h.x+ox+dx*d,y=h.y+oy+dy*d,tx=Math.floor(x),ty=Math.floor(y),t=tile(tx,ty);
-  if(t&&!meshCarvable(tx,ty,t)){if(!solid(t))continue;return side?null:{x,y,dx,dy,dist:d,blocked:true,tx,ty,t};}
-  if(meshCore.sample(x,y)>=128)return {x,y,dx,dy,dist:d,tx,ty,t};
+  if(t&&!meshCarvable(tx,ty,t)){if(!solid(t))continue;return side||(near&&!canReach(tx,ty))?null:{x,y,dx,dy,dist:d,blocked:true,tx,ty,t};}
+  if(meshCore.sample(x,y)>=128)return near&&!canReach(tx,ty)?null:{x,y,dx,dy,dist:d,tx,ty,t};
  }
  return null;
 }
@@ -294,16 +300,32 @@ function meshRay(dx,dy,maxDist,ox=0,oy=0,side=false){
 // width and bite at whichever rock is nearest, so the rim of the hole is cleared too.
 function meshBodyRay(dx,dy,maxDist){
  const len=Math.hypot(dx,dy),ux=dx/len,uy=dy/len,half=dx&&dy?.42:dx?.46:PLAYER_HALF_WIDTH+.03; // a little wider than the body, so no ledge hides beside the rays
- const centre=meshRay(ux,uy,maxDist);
+ const centre=meshRay(ux,uy,maxDist,0,0,false,true);
  if(centre&&centre.blocked)return centre;
  let best=centre;
  for(const off of [half/2,-half/2,half,-half]){
-  const hit=meshRay(ux,uy,maxDist,-uy*off,ux*off,true);
+  const hit=meshRay(ux,uy,maxDist,-uy*off,ux*off,true,true);
   if(hit&&(!best||hit.dist<best.dist-.02))best=hit;
  }
  return best;
 }
 // Where the tool bites this frame: the pointer itself, or the first rock along the pad direction.
+// Rubble of a collected tile under the feet holds the body across two rows, and a level pad cut
+// would then take two tiles where the tile build, standing on its flat floor, takes one. So the
+// rubble goes first, down to the floor of that tile.
+let meshRubbleSkipUntil=0;
+// rows the body stands in; a tenth of a tile of slack, as resting feet sit a little off the grid line
+function meshBodyRows(){return [Math.floor(p.y-PLAYER_HEIGHT+.1),Math.floor(p.y-.1)];}
+function meshRubbleUnderFeet(){
+ const rows=meshBodyRows(),fy=rows[1],lift=fy+1-p.y;
+ if(rows[0]===fy||performance.now()<meshRubbleSkipUntil)return null;
+ let best=null;
+ for(const off of [0,.17,-.17,.34,-.34]){
+  const hit=meshRay(0,1,PLAYER_CENTER_FROM_FEET+lift-.04,off,0,true,true);
+  if(hit&&hit.ty===fy&&!tile(hit.tx,hit.ty)&&(!best||hit.dist<best.dist-.02))best=hit;
+ }
+ return best&&{...best,rubble:true};
+}
 function meshAim(){
  const h=meshHand(),reach=effectiveMineReach(),tool=game.tool||'pickaxe';
  if(holdTarget&&meshPtr){
@@ -319,7 +341,16 @@ function meshAim(){
  else if(input.act){const f=p.facing||1;dirs=[[f,0],[f,-1],[f,1],[0,1],[0,-1]];}
  if(!dirs)return null;
  for(const [dx,dy] of dirs){
-  let hit=meshBodyRay(dx,dy,reach+.25);
+  let hit=stickActive&&dx&&!dy?meshRubbleUnderFeet():null;
+  if(!hit)hit=meshBodyRay(dx,dy,reach+.25);
+  if(dx&&dy>0){
+   // Down and to the side: the tile build takes the tile under the feet and the one beside it in
+   // turn, so the miner sinks in a shaft two tiles wide. Here the slanted cut comes first, and
+   // once it has nothing left in reach the floor under the body goes, which lets the miner down
+   // to the next level of the side column.
+   if(!hit||hit.blocked){const floor=meshBodyRay(0,1,reach+.25);if(floor&&!floor.blocked)hit=floor;}
+   if(hit)hit={...hit,slant:true};
+  }
   if(!hit&&stickActive){
    // wedged: nothing along the rays, yet the body cannot move that way - bite right at the body's edge
    const len=Math.hypot(dx,dy),ux=dx/len,uy=dy/len;
@@ -359,6 +390,15 @@ function meshFactor(tx,ty){
  return miningRate(t)*pickaxeTrace.multiplier(tx,ty,t)/tileHP(t);
 }
 let meshBlockedTile=null;
+// Pad digging reaches as far as the tile rule does: tiles beyond it are not cut (ore that cannot
+// be carried stays whole there too). A level cut takes only the rows the body stands in, as the
+// tile build takes the one tile beside the miner.
+let meshPadRows=null,meshPadRubble=false;
+function meshPadFactor(tx,ty){
+ if(canReach(tx,ty)&&(!meshPadRows||(ty>=meshPadRows[0]&&ty<=meshPadRows[1]))&&!(meshPadRubble&&tile(tx,ty)))return meshFactor(tx,ty);
+ const b=meshBlockedTile,f=meshFactor(tx,ty);meshBlockedTile=b;
+ return f<0?-1:0;
+}
 function meshKeepUnderFeet(x,y){return Math.abs(x-p.x)<=PLAYER_HALF_WIDTH+.3&&y>=p.y-.2&&y<=p.y+.8;}
 function meshSettleBreaks(tiles,ax,ay,tool){
  const broke=[];
@@ -390,9 +430,12 @@ function meshApply(aim,amount){
  const inner=aim.source==='pad'?Math.max(spec.inner,.62):spec.inner;
  // the pad has to open a shaft as wide as the miner, so a pad-driven drill bites wider than an aimed one
  const R=aim.source==='pad'&&tool==='drill'?Math.max(spec.R,MESH_PAD_DRILL_R):spec.R;
- const gain=aim.source==='pad'&&tool==='drill'?spec.gain*MESH_PAD_DRILL_GAIN:spec.gain;
+ const gain=(aim.source==='pad'&&tool==='drill'?spec.gain*MESH_PAD_DRILL_GAIN:spec.gain)*(aim.slant?MESH_PAD_SLANT_GAIN[tool]:1);
  meshBlockedTile=null;
- const res=meshCore.carve({ax,ay,bx,by,R,inner,amount:amount*gain,factorOf:meshFactor});
+ meshPadRubble=aim.source==='pad'&&!!aim.rubble;
+ meshPadRows=meshPadRubble?[aim.ty,aim.ty]:aim.source==='pad'&&!aim.slant&&aim.dy===0?meshBodyRows():null;
+ const res=meshCore.carve({ax,ay,bx,by,R,inner,amount:amount*gain,factorOf:aim.source==='pad'?meshPadFactor:meshFactor});
+ if(meshPadRubble&&!res.changed)meshRubbleSkipUntil=performance.now()+400; // nothing there gives way: go on with the level cut
  meshStats.lastAim={x:aim.x,y:aim.y,source:aim.source,tool,changed:res.changed};
  const tx=Math.floor(aim.x),ty=Math.floor(aim.y);
  // full cargo: say so when the tool is on the ore itself, or when nothing else gave way
