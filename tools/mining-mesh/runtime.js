@@ -744,11 +744,6 @@ function meshDrawAim(){
   ctx.save();ctx.lineWidth=3;ctx.strokeStyle='#142732';ctx.beginPath();ctx.arc(sx,sy,spec.R*T*.72,0,Math.PI*2);ctx.stroke();
   ctx.lineWidth=1.5;ctx.strokeStyle=aim.blocked?'#ff9c8f':'#fff0a8';ctx.setLineDash(aim.hover?[4,4]:[]);ctx.stroke();ctx.setLineDash([]);
   ctx.fillStyle='#fff0a8';ctx.fillRect(Math.round(sx)-1,Math.round(sy)-1,3,3);
-  if(performance.now()-meshCrack.at<2000&&!aim.hover){
-   ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.lineWidth=3;ctx.strokeStyle='#183044';
-   const label=`균열 ${meshCrack.stage}/3`,ly=sy-spec.R*T*.72-7;
-   ctx.strokeText(label,sx,ly);ctx.fillStyle=meshCrack.stage>=3?'#ffb86b':'#fff4d8';ctx.fillText(label,sx,ly);
-  }
   ctx.restore();
   if(aim.source==='pointer'&&!aim.hover)meshDrawLoupe(sx,sy);
  }
