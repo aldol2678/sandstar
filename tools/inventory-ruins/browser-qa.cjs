@@ -10,6 +10,8 @@ const {chromium}=require('playwright');
  arrival:()=>({x:archPlayer.x,z:archPlayer.z,statue:archThree.glbGroup.children.length,scene:archThree.scene.children.length}),
  near:()=>{archPlayer={x:3.55,z:.02};archYaw=0;archWorldRefreshHud();},
  snap:()=>({x:archPlayer.x,z:archPlayer.z,inv:JSON.stringify(game.inv),story:JSON.stringify(game.storyM1),entries:game.archWorldV1.entryCount}),
+ roaming:()=>{const rig=archThree.scene.getObjectByName('sandstar-ruins-hero');if(!rig)return null;
+  const {x,z}=archPlayer;return {visible:rig.visible&&!archThree.playerGroup.visible,aligned:Math.hypot(rig.position.x-x,rig.position.z-z)<.002&&Math.abs(rig.position.y-ruinsWalkFloor(x,z,false))<.002};},
  foot:()=>{archPlayer={x:0,z:2.8};archYaw=0;archWorldRefreshHud();},
  overview:()=>{archPlayer={x:0,z:-1.2};archYaw=-.14;archWorldRefreshHud();},
  draw:()=>{archWorldDraw();const d=archRoot.dataset;return {contact:d.dialContact==='true',turn:+d.dialTurns,error:+d.dialError,water:d.waterRoute,rig:archThree.playerGroup.visible===false,x:archPlayer.x,z:archPlayer.z};},
@@ -64,8 +66,10 @@ let b;try{const base='http://127.0.0.1:'+server.address().port;
  console.log(w,'original stairs entered',initial);
  await p.locator('#archWorldRoot[data-dungeon="ready"]').waitFor({timeout:24000});
  await p.waitForFunction(()=>__qaDial.moveReady());
+ await p.waitForFunction(()=>{const r=__qaDial.roaming();return r?.visible&&r.aligned;});
  await p.evaluate(()=>__qaDial.foot());
  await p.keyboard.down('w');await p.waitForFunction(()=>__qaDial.snap().z<.58,{},{timeout:20000});await p.keyboard.up('w');
+ await p.waitForFunction(()=>{const r=__qaDial.roaming();return r?.visible&&r.aligned;});
  await p.screenshot({path:w+'-entrance.png'});
  assert(await p.evaluate(()=>__qaDial.pass()));
  await p.evaluate(()=>__qaDial.near());
@@ -86,7 +90,7 @@ let b;try{const base='http://127.0.0.1:'+server.address().port;
   }
   assert(got.some(x=>x.contact&&x.turn>n-1+.015&&x.turn<n-.01&&x.error<.026),JSON.stringify(got));
   assert(got.filter(x=>x.turn>n-1+.003&&x.turn<n-.003).every(x=>x.contact&&x.error<.026),JSON.stringify(got));
-  assert(got.some(x=>x.rig&&x.turn===n-1&&!x.contact));assert.equal(got.at(-1).turn,n);assert.equal(got.at(-1).rig,false);
+  assert(got.some(x=>x.rig&&x.turn===n-1&&!x.contact));assert.equal(got.at(-1).turn,n);assert.equal(got.at(-1).rig,true);assert(await p.evaluate(()=>__qaDial.roaming()?.aligned));
   assert.equal(got.at(-1).water,n===3?'north':'dry');
   await p.evaluate(()=>{delete performance.now;});
  }
@@ -122,7 +126,7 @@ let b;try{const base='http://127.0.0.1:'+server.address().port;
  console.log(w,'PASS: sealed → channel lit → real collision-aware doorway traversal → one journal entry → reload, no inventory / coin changes.');
  await p.evaluate(()=>{delete performance.now;__qaDial.exit();});
  await p.keyboard.down('s');await p.locator('#archWorldRoot[hidden]').waitFor({state:'attached',timeout:22000});await p.keyboard.up('s');
- assert(await p.evaluate(()=>__qaDial.town()));
+ await p.waitForFunction(()=>__qaDial.town());
  assert(await p.evaluate(()=>__qaDial.isolated()));
  assert.deepEqual(errors,[]);
  console.log(w,'PASS: village stairs → original 3D map → '+(touch?'touch':'keyboard')+' dial, 3 synced quarter-turns, north route dry/dry/lit, unchanged inventory/story/position, actual stairs return, save isolated.');
