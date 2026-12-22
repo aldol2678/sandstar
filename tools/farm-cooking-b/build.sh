@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the farm+cooking B Worker module.
 #
-# Usage: tools/farm-cooking-b/build.sh [--base v44|v41|v39|v38] [--qa] [--glb static|inline] [build-dir]
+# Usage: tools/farm-cooking-b/build.sh [--base v44|v41|v39|v38] [--qa] [--mesh] [--glb static|inline] [build-dir]
 #   --base v44 (default)  production baseline: release/v44/main.mjs (live serving script, game v44,
 #                         fetched by Moa 2026-11-23 22:47 KST), module SHA-256 0951ddf7...
 #   --base v41            release/v41/main.mjs (Cloudflare sandstar v41, 8b55cd67-...), SHA-256 7da5888c...
@@ -9,6 +9,8 @@
 #   --base v38            the archived v38 module (release/v38/main.mjs)
 #   --qa                  local QA build: adds the world-time skip / scene mode / scene probe hooks
 #                         the Playwright gates use. Never deploy a --qa build.
+#   --mesh                research build (v44 only): continuous density terrain for the mine,
+#                         tools/mining-mesh. Off by default; the default candidate is unchanged.
 #   --glb static (default) GLBs go to <build-dir>/assets (Cloudflare Workers Static Assets, deploy
 #                         with --assets); the Worker module carries no GLB bytes (startup CPU, 10021).
 #   --glb inline          previous approach: GLBs base64-inlined into the module (+1.4 MB). The held
@@ -17,17 +19,19 @@
 # Local build only: no upload, no deploy.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-base=v44 qa="" glb=static
+base=v44 qa="" glb=static mesh=""
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) base="$2"; shift 2;;
     --qa) qa="--qa"; shift;;
+    --mesh) mesh=1; shift;;
     --glb) glb="$2"; shift 2;;
     *) args+=("$1"); shift;;
   esac
 done
-out="${args[0]:-$root/dist/farm-cooking-b-$base${qa:+-qa}}"
+out="${args[0]:-$root/dist/farm-cooking-b-$base${qa:+-qa}${mesh:+-mesh}}"
+if [ -n "$mesh" ] && [ "$base" != v44 ]; then echo "--mesh needs --base v44" >&2; exit 2; fi
 mkdir -p "$out"
 
 sha256sum -c <<SHA256
@@ -63,6 +67,9 @@ if [ "$base" = v44 ]; then
   python3 -B "$root/tools/npc-affinity/patch.py" "$out/fcb-index.html" "$out/fcb-index.html" "${voice_args[@]}"
   # fishing last: it reads the resident dialogue/affinity that npc-affinity installs
   python3 "$root/tools/fishing-s1/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
+  if [ -n "$mesh" ]; then
+    python3 "$root/tools/mining-mesh/patch.py" "$out/fcb-index.html" "$out/fcb-index.html"
+  fi
 fi
 python3 "$root/tools/farm-cooking-b/rebuild-worker.py" "$out/base-main.mjs" "$out/fcb-index.html" "$out/fcb-main.mjs"
 case "$glb" in
@@ -91,5 +98,5 @@ else
   [ "$hooks" = 0 ] || { echo "QA hooks present in a non-QA build" >&2; exit 3; }
   if grep -q "setSceneMode\|advance:sec=>\|sceneProbe:\|sceneFocus:" "$out/fcb-index.html"; then echo "QA hook code present in a non-QA build" >&2; exit 3; fi
 fi
-echo "base: $base · qa hooks: ${qa:-off} · glb: $glb"
+echo "base: $base · qa hooks: ${qa:-off} · glb: $glb · mesh: ${mesh:-off}"
 sha256sum "$out/base-main.mjs" "$out/fcb-index.html" "$out/fcb-main.mjs"
